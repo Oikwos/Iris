@@ -1,20 +1,22 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use iris_core::experiments::Variant;
 use iris_core::flags::FeatureFlag;
 use iris_core::funnel::EventRow;
-use iris_core::{CaptureRequest, Event, Group, ReplayChunk, Survey};
+use iris_core::{CaptureRequest, Cohort, Destination, Event, Experiment, Group, ReplayChunk, Survey};
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct Storage {
     pub pool: SqlitePool,
+    http: reqwest::Client,
 }
 
 impl Storage {
     pub async fn connect(url: &str) -> Result<Self> {
         let pool = SqlitePoolOptions::new().max_connections(10).connect(url).await?;
-        let s = Self { pool };
+        let s = Self { pool, http: reqwest::Client::new() };
         s.migrate().await?;
         Ok(s)
     }
@@ -105,7 +107,226 @@ impl Storage {
         .execute(&self.pool)
         .await?;
 
+        sqlx::query(
+            r#"CREATE TABLE IF NOT EXISTS cohorts (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                event TEXT NOT NULL,
+                property_key TEXT NOT NULL,
+                property_value TEXT NOT NULL
+            )"#,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            r#"CREATE TABLE IF NOT EXISTS experiments (
+                project_id TEXT NOT NULL,
+                key TEXT NOT NULL,
+                variants TEXT NOT NULL,
+                goal_event TEXT NOT NULL,
+                PRIMARY KEY (project_id, key)
+            )"#,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            r#"CREATE TABLE IF NOT EXISTS destinations (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                url TEXT NOT NULL,
+                event_filter TEXT
+            )"#,
+        )
+        .execute(&self.pool)
+        .await?;
+
         Ok(())
+    }
+
+    // ---- Cohorts ----
+    pub async fn create_cohort(&self, c: &Cohort) -> Result<()> {
+        sqlx::query("INSERT INTO cohorts (id, project_id, name, event, property_key, property_value) VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(c.id.to_string())
+            .bind(&c.project_id)
+            .bind(&c.name)
+            .bind(&c.event)
+            .bind(&c.property_key)
+            .bind(&c.property_value)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_cohorts(&self, project_id: &str) -> Result<Vec<Cohort>> {
+        let rows = sqlx::query_as::<_, (String, String, String, String, String, String)>(
+            "SELECT id, project_id, name, event, property_key, property_value FROM cohorts WHERE project_id = ?",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, project_id, name, event, property_key, property_value)| Cohort {
+                id: Uuid::parse_str(&id).unwrap_or_else(|_| Uuid::new_v4()),
+                project_id, name, event, property_key, property_value,
+            })
+            .collect())
+    }
+
+    pub async fn cohort_members(&self, cohort: &Cohort) -> Result<Vec<String>> {
+        let rows = sqlx::query_as::<_, (String,)>(
+            "SELECT DISTINCT distinct_id FROM events WHERE project_id = ? AND event = ? AND json_extract(properties, '$.' || ?) = ?",
+        )
+        .bind(&cohort.project_id)
+        .bind(&cohort.event)
+        .bind(&cohort.property_key)
+        .bind(&cohort.property_value)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
+    // ---- Experiments ----
+    pub async fn upsert_experiment(&self, e: &Experiment) -> Result<()> {
+        sqlx::query(
+            r#"INSERT INTO experiments (project_id, key, variants, goal_event) VALUES (?, ?, ?, ?)
+               ON CONFLICT(project_id, key) DO UPDATE SET variants = excluded.variants, goal_event = excluded.goal_event"#,
+        )
+        .bind(&e.project_id)
+        .bind(&e.key)
+        .bind(serde_json::to_string(&e.variants)?)
+        .bind(&e.goal_event)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_experiment(&self, project_id: &str, key: &str) -> Result<Option<Experiment>> {
+        let row = sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT project_id, key, variants, goal_event FROM experiments WHERE project_id = ? AND key = ?",
+        )
+        .bind(project_id)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(project_id, key, variants, goal_event)| Experiment {
+            project_id, key,
+            variants: serde_json::from_str::<Vec<Variant>>(&variants).unwrap_or_default(),
+            goal_event,
+        }))
+    }
+
+    pub async fn list_experiments(&self, project_id: &str) -> Result<Vec<Experiment>> {
+        let rows = sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT project_id, key, variants, goal_event FROM experiments WHERE project_id = ?",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(project_id, key, variants, goal_event)| Experiment {
+                project_id, key,
+                variants: serde_json::from_str::<Vec<Variant>>(&variants).unwrap_or_default(),
+                goal_event,
+            })
+            .collect())
+    }
+
+    /// Per-variant exposure count and conversion count (any goal_event by that distinct_id after exposure).
+    pub async fn experiment_counts(&self, project_id: &str, experiment_key: &str, goal_event: &str) -> Result<Vec<(String, i64, i64)>> {
+        let rows = sqlx::query_as::<_, (String, i64, i64)>(
+            r#"SELECT
+                 json_extract(e.properties, '$.variant') as variant,
+                 COUNT(DISTINCT e.distinct_id) as exposed,
+                 COUNT(DISTINCT CASE WHEN g.distinct_id IS NOT NULL THEN e.distinct_id END) as converted
+               FROM events e
+               LEFT JOIN events g ON g.project_id = e.project_id AND g.distinct_id = e.distinct_id
+                 AND g.event = ? AND g.timestamp >= e.timestamp
+               WHERE e.project_id = ? AND e.event = '$experiment_started'
+                 AND json_extract(e.properties, '$.experiment') = ?
+               GROUP BY variant"#,
+        )
+        .bind(goal_event)
+        .bind(project_id)
+        .bind(experiment_key)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    // ---- Destinations (webhooks) ----
+    pub async fn create_destination(&self, d: &Destination) -> Result<()> {
+        sqlx::query("INSERT INTO destinations (id, project_id, url, event_filter) VALUES (?, ?, ?, ?)")
+            .bind(d.id.to_string())
+            .bind(&d.project_id)
+            .bind(&d.url)
+            .bind(&d.event_filter)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_destinations(&self, project_id: &str) -> Result<Vec<Destination>> {
+        let rows = sqlx::query_as::<_, (String, String, String, Option<String>)>(
+            "SELECT id, project_id, url, event_filter FROM destinations WHERE project_id = ?",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, project_id, url, event_filter)| Destination {
+                id: Uuid::parse_str(&id).unwrap_or_else(|_| Uuid::new_v4()),
+                project_id, url, event_filter,
+            })
+            .collect())
+    }
+
+    // ---- Person properties ($set) ----
+    pub async fn set_person_properties(&self, project_id: &str, distinct_id: &str, properties: &serde_json::Value) -> Result<()> {
+        let existing = sqlx::query_as::<_, (String,)>(
+            "SELECT properties FROM persons WHERE project_id = ? AND distinct_id = ?",
+        )
+        .bind(project_id)
+        .bind(distinct_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let mut merged: serde_json::Value = existing
+            .and_then(|(p,)| serde_json::from_str(&p).ok())
+            .unwrap_or(serde_json::json!({}));
+        if let (Some(merged_obj), Some(new_obj)) = (merged.as_object_mut(), properties.as_object()) {
+            for (k, v) in new_obj {
+                merged_obj.insert(k.clone(), v.clone());
+            }
+        }
+        sqlx::query("UPDATE persons SET properties = ? WHERE project_id = ? AND distinct_id = ?")
+            .bind(merged.to_string())
+            .bind(project_id)
+            .bind(distinct_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    // ---- CSV export ----
+    pub async fn export_events_csv(&self, project_id: &str, limit: i64) -> Result<String> {
+        let events = self.recent_events(project_id, limit).await?;
+        let mut csv = String::from("timestamp,event,distinct_id,session_id,properties\n");
+        for e in events {
+            csv.push_str(&format!(
+                "{},{},{},{},\"{}\"\n",
+                e.timestamp.to_rfc3339(),
+                e.event,
+                e.distinct_id,
+                e.session_id.unwrap_or_default(),
+                e.properties.to_string().replace('"', "\"\"")
+            ));
+        }
+        Ok(csv)
     }
 
     // ---- Feature flags ----
@@ -294,7 +515,31 @@ impl Storage {
         .await?;
 
         self.upsert_person(&ev.project_id, &ev.distinct_id, ev.timestamp).await?;
+        self.fire_webhooks(&ev).await;
         Ok(ev)
+    }
+
+    async fn fire_webhooks(&self, ev: &Event) {
+        let destinations = match self.list_destinations(&ev.project_id).await {
+            Ok(d) => d,
+            Err(_) => return,
+        };
+        for dest in destinations {
+            if let Some(filter) = &dest.event_filter {
+                if filter != &ev.event {
+                    continue;
+                }
+            }
+            let client = self.http.clone();
+            let url = dest.url.clone();
+            let payload = serde_json::json!({
+                "event": ev.event, "distinct_id": ev.distinct_id,
+                "properties": ev.properties, "timestamp": ev.timestamp,
+            });
+            tokio::spawn(async move {
+                let _ = client.post(&url).json(&payload).send().await;
+            });
+        }
     }
 
     async fn upsert_person(&self, project_id: &str, distinct_id: &str, ts: DateTime<Utc>) -> Result<()> {

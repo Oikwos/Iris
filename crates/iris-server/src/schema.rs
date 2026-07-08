@@ -1,7 +1,10 @@
 use async_graphql::{Context, Object, Result, SimpleObject, InputObject};
+use iris_core::experiments::{self, Variant};
 use iris_core::flags::{self, FeatureFlag};
 use iris_core::funnel::{compute_funnel, compute_retention};
-use iris_core::{CaptureRequest, Group};
+use iris_core::stats;
+use iris_core::{CaptureRequest, Cohort, Destination, Experiment, Group};
+use uuid::Uuid;
 
 use crate::storage::Storage;
 
@@ -74,6 +77,41 @@ pub struct SurveyGql {
 pub struct ErrorGroupGql {
     pub message: String,
     pub count: i64,
+}
+
+#[derive(SimpleObject)]
+pub struct CohortGql {
+    pub id: String,
+    pub name: String,
+    pub member_count: i64,
+}
+
+#[derive(async_graphql::InputObject)]
+pub struct VariantInput {
+    pub name: String,
+    pub weight: f64,
+}
+
+#[derive(SimpleObject)]
+pub struct VariantResultGql {
+    pub variant: String,
+    pub exposed: i64,
+    pub converted: i64,
+    pub conversion_rate: f64,
+}
+
+#[derive(SimpleObject)]
+pub struct ExperimentResultGql {
+    pub variants: Vec<VariantResultGql>,
+    pub p_values: Vec<f64>,
+    pub significant: Vec<bool>,
+}
+
+#[derive(SimpleObject)]
+pub struct DestinationGql {
+    pub id: String,
+    pub url: String,
+    pub event_filter: Option<String>,
 }
 
 pub struct QueryRoot;
@@ -168,6 +206,58 @@ impl QueryRoot {
         let rows = storage.run_readonly_query(&project_id, &sql).await?;
         Ok(serde_json::to_string(&rows)?)
     }
+
+    async fn cohorts(&self, ctx: &Context<'_>, project_id: String) -> Result<Vec<CohortGql>> {
+        let storage = ctx.data::<Storage>()?;
+        let cohorts = storage.list_cohorts(&project_id).await?;
+        let mut out = Vec::new();
+        for c in cohorts {
+            let members = storage.cohort_members(&c).await?;
+            out.push(CohortGql { id: c.id.to_string(), name: c.name, member_count: members.len() as i64 });
+        }
+        Ok(out)
+    }
+
+    async fn experiment_variant(&self, ctx: &Context<'_>, project_id: String, key: String, distinct_id: String) -> Result<Option<String>> {
+        let storage = ctx.data::<Storage>()?;
+        let exp = storage.get_experiment(&project_id, &key).await?;
+        Ok(exp.and_then(|e| experiments::assign_variant(&e.key, &distinct_id, &e.variants)))
+    }
+
+    async fn experiments(&self, ctx: &Context<'_>, project_id: String) -> Result<Vec<String>> {
+        let storage = ctx.data::<Storage>()?;
+        Ok(storage.list_experiments(&project_id).await?.into_iter().map(|e| e.key).collect())
+    }
+
+    async fn experiment_results(&self, ctx: &Context<'_>, project_id: String, key: String) -> Result<ExperimentResultGql> {
+        let storage = ctx.data::<Storage>()?;
+        let exp = storage.get_experiment(&project_id, &key).await?
+            .ok_or_else(|| async_graphql::Error::new("experiment not found"))?;
+        let counts = storage.experiment_counts(&project_id, &key, &exp.goal_event).await?;
+        let triples: Vec<(String, u64, u64)> = counts.into_iter()
+            .map(|(v, exposed, converted)| (v, exposed.max(0) as u64, converted.max(0) as u64))
+            .collect();
+        let result = stats::analyze(&triples);
+        Ok(ExperimentResultGql {
+            variants: result.variants.into_iter().map(|v| VariantResultGql {
+                variant: v.variant, exposed: v.exposed as i64, converted: v.converted as i64, conversion_rate: v.conversion_rate,
+            }).collect(),
+            p_values: result.p_values,
+            significant: result.significant,
+        })
+    }
+
+    async fn destinations(&self, ctx: &Context<'_>, project_id: String) -> Result<Vec<DestinationGql>> {
+        let storage = ctx.data::<Storage>()?;
+        Ok(storage.list_destinations(&project_id).await?.into_iter()
+            .map(|d| DestinationGql { id: d.id.to_string(), url: d.url, event_filter: d.event_filter })
+            .collect())
+    }
+
+    async fn export_events_csv(&self, ctx: &Context<'_>, project_id: String, limit: Option<i64>) -> Result<String> {
+        let storage = ctx.data::<Storage>()?;
+        Ok(storage.export_events_csv(&project_id, limit.unwrap_or(1000)).await?)
+    }
 }
 
 pub struct MutationRoot;
@@ -210,6 +300,38 @@ impl MutationRoot {
         let storage = ctx.data::<Storage>()?;
         let survey = storage.create_survey(&project_id, &name, &question).await?;
         Ok(survey.id.to_string())
+    }
+
+    async fn create_cohort(&self, ctx: &Context<'_>, project_id: String, name: String, event: String, property_key: String, property_value: String) -> Result<String> {
+        let storage = ctx.data::<Storage>()?;
+        let cohort = Cohort { id: Uuid::new_v4(), project_id, name, event, property_key, property_value };
+        storage.create_cohort(&cohort).await?;
+        Ok(cohort.id.to_string())
+    }
+
+    async fn upsert_experiment(&self, ctx: &Context<'_>, project_id: String, key: String, variants: Vec<VariantInput>, goal_event: String) -> Result<bool> {
+        let storage = ctx.data::<Storage>()?;
+        let exp = Experiment {
+            project_id, key,
+            variants: variants.into_iter().map(|v| Variant { name: v.name, weight: v.weight }).collect(),
+            goal_event,
+        };
+        storage.upsert_experiment(&exp).await?;
+        Ok(true)
+    }
+
+    async fn create_destination(&self, ctx: &Context<'_>, project_id: String, url: String, event_filter: Option<String>) -> Result<String> {
+        let storage = ctx.data::<Storage>()?;
+        let dest = Destination { id: Uuid::new_v4(), project_id, url, event_filter };
+        storage.create_destination(&dest).await?;
+        Ok(dest.id.to_string())
+    }
+
+    async fn set_person_properties(&self, ctx: &Context<'_>, project_id: String, distinct_id: String, properties: String) -> Result<bool> {
+        let storage = ctx.data::<Storage>()?;
+        let props: serde_json::Value = serde_json::from_str(&properties).unwrap_or(serde_json::json!({}));
+        storage.set_person_properties(&project_id, &distinct_id, &props).await?;
+        Ok(true)
     }
 }
 

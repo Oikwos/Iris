@@ -63,6 +63,32 @@ pub struct Group {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Cohort {
+    pub id: Uuid,
+    pub project_id: String,
+    pub name: String,
+    pub event: String,
+    pub property_key: String,
+    pub property_value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Experiment {
+    pub key: String,
+    pub project_id: String,
+    pub variants: Vec<crate::experiments::Variant>,
+    pub goal_event: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Destination {
+    pub id: Uuid,
+    pub project_id: String,
+    pub url: String,
+    pub event_filter: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Survey {
     pub id: Uuid,
     pub project_id: String,

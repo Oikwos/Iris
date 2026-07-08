@@ -26,3 +26,4 @@ tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
 async-graphql = { version = "7", features = ["chrono", "uuid"] }
 async-graphql-axum = "7"
 dotenvy = "0.15"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
