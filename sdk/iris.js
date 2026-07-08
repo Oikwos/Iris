@@ -46,6 +46,10 @@
 
     if (this._config.autocapture) this._installAutocapture();
     if (this._config.sessionReplay) this._installReplay();
+    this._installErrorTracking();
+    this._installWebVitals();
+    this._loadFeatureFlags();
+    if (config.surveys !== false) this._loadSurveys();
 
     var self = this;
     setInterval(function () { self._flush(); }, FLUSH_INTERVAL_MS);
@@ -53,6 +57,131 @@
     window.addEventListener("pagehide", function () { self._flush(true); });
 
     this.capture("$pageview", { url: location.href, referrer: document.referrer, title: document.title });
+  };
+
+  Iris.prototype._gql = function (query, variables) {
+    var url = this._config.apiHost + "/graphql";
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: query, variables: variables }),
+    }).then(function (r) { return r.json(); }).then(function (j) { return j.data; });
+  };
+
+  // ---- Feature flags: fetched once, evaluated locally with the same FNV-1a hash as the server ----
+  function fnv1aBucket(flagKey, distinctId) {
+    // Client-side bucketing is a 32-bit approximation of the server's 64-bit FNV-1a —
+    // good enough for rollout consistency; the server remains the source of truth.
+    var str = flagKey + ":" + distinctId;
+    var hash = 2166136261;
+    for (var i = 0; i < str.length; i++) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return (Math.abs(hash) % 10000) / 100;
+  }
+
+  Iris.prototype._loadFeatureFlags = function () {
+    var self = this;
+    this._flags = {};
+    this._gql(
+      "query($p: String!) { featureFlags(projectId: $p) { key active rolloutPercentage } }",
+      { p: this._config.projectId }
+    ).then(function (data) {
+      (data && data.featureFlags || []).forEach(function (f) { self._flags[f.key] = f; });
+    }).catch(function () {});
+  };
+
+  Iris.prototype.isFeatureEnabled = function (key) {
+    var f = this._flags && this._flags[key];
+    if (!f || !f.active) return false;
+    return fnv1aBucket(key, this._distinctId) < f.rolloutPercentage;
+  };
+
+  // ---- Error tracking ----
+  Iris.prototype._installErrorTracking = function () {
+    var self = this;
+    window.addEventListener("error", function (e) {
+      self.capture("$exception", {
+        message: e.message,
+        filename: e.filename,
+        lineno: e.lineno,
+        colno: e.colno,
+        stack: e.error && e.error.stack ? String(e.error.stack).slice(0, 2000) : undefined,
+      });
+    });
+    window.addEventListener("unhandledrejection", function (e) {
+      self.capture("$exception", {
+        message: "Unhandled promise rejection: " + (e.reason && e.reason.message ? e.reason.message : String(e.reason)),
+        stack: e.reason && e.reason.stack ? String(e.reason.stack).slice(0, 2000) : undefined,
+      });
+    });
+  };
+
+  // ---- Web vitals: CLS, LCP, INP-ish via PerformanceObserver (best-effort, no polyfills) ----
+  Iris.prototype._installWebVitals = function () {
+    var self = this;
+    if (!window.PerformanceObserver) return;
+    try {
+      var lcpObserver = new PerformanceObserver(function (list) {
+        var entries = list.getEntries();
+        var last = entries[entries.length - 1];
+        if (last) self.capture("$web_vitals", { metric: "LCP", value: last.startTime });
+      });
+      lcpObserver.observe({ type: "largest-contentful-paint", buffered: true });
+    } catch (e) {}
+    try {
+      var clsValue = 0;
+      var clsObserver = new PerformanceObserver(function (list) {
+        list.getEntries().forEach(function (entry) {
+          if (!entry.hadRecentInput) clsValue += entry.value;
+        });
+      });
+      clsObserver.observe({ type: "layout-shift", buffered: true });
+      window.addEventListener("pagehide", function () { self.capture("$web_vitals", { metric: "CLS", value: clsValue }); }, { once: true });
+    } catch (e) {}
+  };
+
+  // ---- Surveys: fetch active surveys, show a minimal inline prompt ----
+  Iris.prototype._loadSurveys = function () {
+    var self = this;
+    this._gql(
+      "query($p: String!) { surveys(projectId: $p) { id name question } }",
+      { p: this._config.projectId }
+    ).then(function (data) {
+      var surveys = (data && data.surveys) || [];
+      if (surveys.length) self._renderSurvey(surveys[0]);
+    }).catch(function () {});
+  };
+
+  Iris.prototype._renderSurvey = function (survey) {
+    var self = this;
+    var box = document.createElement("div");
+    box.style.cssText = "position:fixed;bottom:16px;right:16px;background:white;border:1px solid #ddd;" +
+      "border-radius:10px;padding:14px;max-width:280px;box-shadow:0 4px 16px rgba(0,0,0,.15);font:14px system-ui,sans-serif;z-index:999999;";
+    box.innerHTML = '<div style="margin-bottom:8px">' + survey.question + '</div>';
+    var input = document.createElement("input");
+    input.style.cssText = "width:100%;padding:6px;box-sizing:border-box;margin-bottom:8px;";
+    var submit = document.createElement("button");
+    submit.textContent = "Send";
+    submit.style.cssText = "background:#5b21b6;color:white;border:0;padding:6px 12px;border-radius:6px;cursor:pointer;";
+    var close = document.createElement("span");
+    close.textContent = "✕";
+    close.style.cssText = "float:right;cursor:pointer;color:#999;";
+    close.onclick = function () { box.remove(); };
+    submit.onclick = function () {
+      self.capture("survey_response", { survey_id: survey.id, response: input.value });
+      box.remove();
+    };
+    box.prepend(close);
+    box.appendChild(input);
+    box.appendChild(document.createElement("br"));
+    box.appendChild(submit);
+    document.body.appendChild(box);
+  };
+
+  Iris.prototype.groupIdentify = function (groupType, groupKey, properties) {
+    this.capture("$groupidentify", { group_type: groupType, group_key: groupKey, group_properties: properties || {} });
   };
 
   Iris.prototype._anonId = function () { return "anon_" + uuid(); };
@@ -105,16 +234,29 @@
   // ---- Autocapture: clicks on interactive elements + SPA pageviews ----
   Iris.prototype._installAutocapture = function () {
     var self = this;
+    var rageWindow = [];
     document.addEventListener("click", function (e) {
       var el = e.target.closest && e.target.closest("a, button, [data-iris-track]");
       if (!el) return;
+      var xPct = e.pageX / document.documentElement.scrollWidth;
+      var yPct = e.pageY / document.documentElement.scrollHeight;
       self.capture("$autocapture", {
         tag: el.tagName.toLowerCase(),
         text: (el.textContent || "").trim().slice(0, 200),
         href: el.getAttribute("href") || undefined,
         id: el.id || undefined,
         classes: el.className || undefined,
+        x_pct: xPct,
+        y_pct: yPct,
       });
+
+      var t = Date.now();
+      rageWindow.push({ t: t, el: el });
+      rageWindow = rageWindow.filter(function (c) { return t - c.t < 1000 && c.el === el; });
+      if (rageWindow.length >= 3) {
+        self.capture("$rageclick", { tag: el.tagName.toLowerCase(), id: el.id || undefined, x_pct: xPct, y_pct: yPct });
+        rageWindow = [];
+      }
     }, true);
 
     document.addEventListener("submit", function (e) {

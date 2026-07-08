@@ -54,6 +54,23 @@ pub struct Person {
     pub last_seen: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Group {
+    pub project_id: String,
+    pub group_type: String,
+    pub group_key: String,
+    pub properties: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Survey {
+    pub id: Uuid,
+    pub project_id: String,
+    pub name: String,
+    pub question: String,
+    pub active: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DeviceInfo {
     pub browser: Option<String>,
