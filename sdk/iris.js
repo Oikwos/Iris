@@ -203,6 +203,25 @@
     this._distinctId = distinctId;
     store("iris_distinct_id", distinctId);
     this.capture("$identify", properties || {});
+    if (properties && this._config) {
+      this._gql(
+        "mutation($p: String!, $d: String!, $props: String!) { setPersonProperties(projectId: $p, distinctId: $d, properties: $props) }",
+        { p: this._config.projectId, d: distinctId, props: JSON.stringify(properties) }
+      ).catch(function () {});
+    }
+  };
+
+  // ---- A/B experiments: server-computed assignment (weights live server-side), exposure tracked once per session ----
+  Iris.prototype.getExperimentVariant = function (key, callback) {
+    var self = this;
+    this._gql(
+      "query($p: String!, $k: String!, $d: String!) { experimentVariant(projectId: $p, key: $k, distinctId: $d) }",
+      { p: this._config.projectId, k: key, d: this._distinctId }
+    ).then(function (data) {
+      var variant = data && data.experimentVariant;
+      if (variant) self.capture("$experiment_started", { experiment: key, variant: variant });
+      if (callback) callback(variant);
+    }).catch(function () { if (callback) callback(null); });
   };
 
   Iris.prototype.capture = function (event, properties) {
@@ -274,9 +293,25 @@
     });
   };
 
-  // ---- Lightweight session replay: initial DOM snapshot + throttled mutation/scroll/mouse events ----
+  // ---- Session replay: real incremental DOM diffs (rrweb-lite), not just mutation counts.
+  // Every element gets a stable data-iris-id so playback can locate the same node later.
+  // This does add a harmless attribute to the live page DOM — the tradeoff for staying
+  // dependency-free and small instead of shipping a full virtual-DOM mirror like rrweb.
+  var irisIdCounter = 0;
+  function assignIrisIds(root) {
+    if (root.nodeType !== 1) return;
+    if (!root.hasAttribute("data-iris-id")) root.setAttribute("data-iris-id", String(++irisIdCounter));
+    for (var i = 0; i < root.children.length; i++) assignIrisIds(root.children[i]);
+  }
+  function irisId(el) {
+    if (!el || el.nodeType !== 1) return null;
+    if (!el.hasAttribute("data-iris-id")) el.setAttribute("data-iris-id", String(++irisIdCounter));
+    return el.getAttribute("data-iris-id");
+  }
+
   Iris.prototype._installReplay = function () {
     var self = this;
+    assignIrisIds(document.documentElement);
     this._sendReplayChunk({ type: "snapshot", html: document.documentElement.outerHTML.slice(0, 500000) });
 
     var pending = [];
@@ -285,16 +320,33 @@
       if (scheduled) return;
       scheduled = true;
       setTimeout(function () {
-        if (pending.length) {
-          self._sendReplayChunk({ type: "mutations", events: pending.splice(0) });
-        }
+        if (pending.length) self._sendReplayChunk({ type: "diffs", events: pending.splice(0) });
         scheduled = false;
       }, 500);
     }
 
     if (window.MutationObserver) {
       var observer = new MutationObserver(function (mutations) {
-        pending.push({ t: Date.now(), count: mutations.length });
+        mutations.forEach(function (m) {
+          var t = Date.now();
+          if (m.type === "attributes") {
+            if (m.attributeName === "data-iris-id") return;
+            pending.push({ t: t, type: "attr", id: irisId(m.target), name: m.attributeName, value: m.target.getAttribute(m.attributeName) });
+          } else if (m.type === "characterData") {
+            var parent = m.target.parentElement;
+            if (parent) pending.push({ t: t, type: "text", id: irisId(parent), value: parent.textContent.slice(0, 1000) });
+          } else if (m.type === "childList") {
+            m.removedNodes.forEach(function (n) {
+              if (n.nodeType === 1) pending.push({ t: t, type: "remove", id: n.getAttribute && n.getAttribute("data-iris-id") });
+            });
+            m.addedNodes.forEach(function (n) {
+              if (n.nodeType !== 1) return;
+              assignIrisIds(n);
+              var parentId = irisId(m.target);
+              if (parentId) pending.push({ t: t, type: "add", parentId: parentId, html: n.outerHTML.slice(0, 20000) });
+            });
+          }
+        });
         scheduleFlush();
       });
       observer.observe(document.documentElement, { attributes: true, childList: true, subtree: true, characterData: true });
@@ -305,12 +357,12 @@
       var t = Date.now();
       if (t - lastMove < 100) return;
       lastMove = t;
-      pending.push({ t: t, x: e.clientX, y: e.clientY, type: "move" });
+      pending.push({ t: t, type: "move", x: e.clientX, y: e.clientY });
       scheduleFlush();
     });
 
     document.addEventListener("scroll", function () {
-      pending.push({ t: Date.now(), x: window.scrollX, y: window.scrollY, type: "scroll" });
+      pending.push({ t: Date.now(), type: "scroll", x: window.scrollX, y: window.scrollY });
       scheduleFlush();
     }, true);
   };

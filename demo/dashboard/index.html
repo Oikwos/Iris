@@ -81,6 +81,43 @@
     <div style="margin-top:6px;"><button class="refresh" onclick="runSql()">Run</button></div>
     <pre id="sqlResult" style="font-size:12px;overflow:auto;max-height:200px;"></pre>
   </div>
+
+  <div class="grid">
+    <div class="panel">
+      <h2>A/B experiments</h2>
+      <div id="experiments">No experiments yet.</div>
+      <div style="margin-top:10px;font-size:12px;color:#666;">
+        Create via GraphQL: <code>upsertExperiment(projectId, key, variants: [{name, weight}], goalEvent)</code>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Cohorts</h2>
+      <div id="cohorts">No cohorts yet.</div>
+      <div style="margin-top:10px;display:flex;flex-direction:column;gap:6px;">
+        <input id="cohortName" placeholder="cohort name" style="padding:4px;" />
+        <div style="display:flex;gap:6px;">
+          <input id="cohortEvent" placeholder="event" style="flex:1;padding:4px;" value="product_added_to_cart" />
+          <input id="cohortKey" placeholder="property key" style="flex:1;padding:4px;" value="product" />
+          <input id="cohortValue" placeholder="value" style="flex:1;padding:4px;" value="headphones" />
+        </div>
+        <button class="refresh" onclick="createCohort()">Add cohort</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Destinations (webhooks)</h2>
+    <div id="destinations">No destinations yet.</div>
+    <div style="margin-top:10px;display:flex;gap:6px;">
+      <input id="destUrl" placeholder="https://example.com/webhook" style="flex:2;padding:4px;" />
+      <input id="destFilter" placeholder="event filter (optional)" style="flex:1;padding:4px;" />
+      <button class="refresh" onclick="createDestination()">Add</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <button class="refresh" onclick="exportCsv()">Export events as CSV</button>
+  </div>
 </main>
 
 <script>
@@ -143,6 +180,9 @@ async function loadSessions() {
   ).join("") || "No sessions yet.";
 }
 
+let replayTimeline = [];
+let replaySnapshotHtml = null;
+
 async function loadReplay(sessionId) {
   const frame = document.getElementById("replayFrame");
   frame.textContent = "Loading replay…";
@@ -150,16 +190,54 @@ async function loadReplay(sessionId) {
     `query($p: String!, $s: String!) { replay(projectId: $p, sessionId: $s) { seq data timestamp } }`,
     { p: PROJECT, s: sessionId }
   );
-  const chunks = data.replay || [];
-  const snapshot = chunks.find(c => { try { return JSON.parse(c.data).type === "snapshot"; } catch { return false; } });
-  const mutationChunks = chunks.filter(c => c !== snapshot);
+  const chunks = (data.replay || []).map(c => { try { return JSON.parse(c.data); } catch { return null; } }).filter(Boolean);
+  const snapshot = chunks.find(c => c.type === "snapshot");
   if (!snapshot) { frame.textContent = "No snapshot recorded for this session."; return; }
-  const html = JSON.parse(snapshot.data).html;
-  frame.innerHTML = `<div style="transform:scale(0.6);transform-origin:top left;width:166%;pointer-events:none">${html}</div>`;
-  const summary = document.createElement("div");
-  summary.style.cssText = "font-size:12px;color:#666;padding:6px;border-top:1px solid #eee;";
-  summary.textContent = `${mutationChunks.length} mutation chunk(s) captured after initial snapshot.`;
-  frame.appendChild(summary);
+  replaySnapshotHtml = snapshot.html;
+
+  replayTimeline = [];
+  chunks.filter(c => c.type === "diffs").forEach(c => replayTimeline.push(...c.events));
+  replayTimeline.sort((a, b) => a.t - b.t);
+
+  frame.innerHTML = `
+    <div id="replayViewport" style="transform:scale(0.55);transform-origin:top left;width:182%;pointer-events:none;"></div>
+    <div style="position:sticky;bottom:0;background:white;border-top:1px solid #eee;padding:6px;font-size:12px;">
+      <input id="replayScrubber" type="range" min="0" max="${replayTimeline.length}" value="${replayTimeline.length}" style="width:100%;" oninput="scrubReplay(this.value)" />
+      <span id="replayCursor" style="pointer-events:none;position:absolute;width:10px;height:10px;border-radius:50%;background:red;opacity:.7;"></span>
+      <div><span id="replayStep">${replayTimeline.length}</span> / ${replayTimeline.length} DOM changes</div>
+    </div>`;
+  scrubReplay(replayTimeline.length);
+}
+
+function scrubReplay(step) {
+  step = parseInt(step, 10);
+  const viewport = document.getElementById("replayViewport");
+  if (!viewport) return;
+  viewport.innerHTML = replaySnapshotHtml;
+  let cursor = { x: 0, y: 0 };
+  for (let i = 0; i < step; i++) {
+    const ev = replayTimeline[i];
+    if (!ev) continue;
+    if (ev.type === "attr" && ev.id) {
+      const el = viewport.querySelector(`[data-iris-id="${ev.id}"]`);
+      if (el && ev.value != null) el.setAttribute(ev.name, ev.value);
+    } else if (ev.type === "text" && ev.id) {
+      const el = viewport.querySelector(`[data-iris-id="${ev.id}"]`);
+      if (el) el.textContent = ev.value;
+    } else if (ev.type === "add" && ev.parentId) {
+      const parent = viewport.querySelector(`[data-iris-id="${ev.parentId}"]`);
+      if (parent) parent.insertAdjacentHTML("beforeend", ev.html);
+    } else if (ev.type === "remove" && ev.id) {
+      const el = viewport.querySelector(`[data-iris-id="${ev.id}"]`);
+      if (el) el.remove();
+    } else if (ev.type === "move" || ev.type === "scroll") {
+      cursor = { x: ev.x, y: ev.y };
+    }
+  }
+  const label = document.getElementById("replayStep");
+  if (label) label.textContent = step;
+  const dot = document.getElementById("replayCursor");
+  if (dot) dot.style.cssText += `left:${cursor.x * 0.55}px;top:${cursor.y * 0.55}px;`;
 }
 
 async function loadFlags() {
@@ -200,6 +278,79 @@ async function runSql() {
     : "No result / query rejected.";
 }
 
+async function loadExperiments() {
+  const data = await gql(`query($p: String!) { experiments(projectId: $p) }`, { p: PROJECT });
+  const keys = data.experiments || [];
+  if (!keys.length) { document.getElementById("experiments").textContent = "No experiments yet."; return; }
+  const html = [];
+  for (const key of keys) {
+    const r = await gql(
+      `query($p: String!, $k: String!) { experimentResults(projectId: $p, key: $k) { variants { variant exposed converted conversionRate } significant } }`,
+      { p: PROJECT, k: key }
+    );
+    const res = r.experimentResults;
+    if (!res) continue;
+    html.push(`<div style="margin-bottom:8px;"><strong>${key}</strong>` + res.variants.map((v, i) =>
+      `<div class="bar-row"><div style="width:100px">${v.variant}</div>
+       <div class="bar" style="width:${Math.round(v.conversionRate * 200)}px"></div>
+       <div>${(v.conversionRate * 100).toFixed(1)}% (${v.converted}/${v.exposed})${i > 0 && res.significant[i - 1] ? " ⭐ significant" : ""}</div></div>`
+    ).join("") + "</div>");
+  }
+  document.getElementById("experiments").innerHTML = html.join("") || "No data yet.";
+}
+
+async function loadCohorts() {
+  const data = await gql(`query($p: String!) { cohorts(projectId: $p) { id name memberCount } }`, { p: PROJECT });
+  const cohorts = data.cohorts || [];
+  document.getElementById("cohorts").innerHTML = cohorts.map(c =>
+    `<div class="bar-row"><div style="flex:1">${c.name}</div><div>${c.memberCount} members</div></div>`
+  ).join("") || "No cohorts yet.";
+}
+
+async function createCohort() {
+  const name = document.getElementById("cohortName").value.trim();
+  const event = document.getElementById("cohortEvent").value.trim();
+  const key = document.getElementById("cohortKey").value.trim();
+  const value = document.getElementById("cohortValue").value.trim();
+  if (!name || !event || !key) return;
+  await gql(
+    `mutation($p: String!, $n: String!, $e: String!, $k: String!, $v: String!) { createCohort(projectId: $p, name: $n, event: $e, propertyKey: $k, propertyValue: $v) }`,
+    { p: PROJECT, n: name, e: event, k: key, v: value }
+  );
+  document.getElementById("cohortName").value = "";
+  loadCohorts();
+}
+
+async function loadDestinations() {
+  const data = await gql(`query($p: String!) { destinations(projectId: $p) { id url eventFilter } }`, { p: PROJECT });
+  const dests = data.destinations || [];
+  document.getElementById("destinations").innerHTML = dests.map(d =>
+    `<div class="bar-row"><div style="flex:1;font-family:monospace;font-size:12px;">${d.url}</div><div>${d.eventFilter || "all events"}</div></div>`
+  ).join("") || "No destinations yet.";
+}
+
+async function createDestination() {
+  const url = document.getElementById("destUrl").value.trim();
+  const filter = document.getElementById("destFilter").value.trim();
+  if (!url) return;
+  await gql(
+    `mutation($p: String!, $u: String!, $f: String) { createDestination(projectId: $p, url: $u, eventFilter: $f) }`,
+    { p: PROJECT, u: url, f: filter || null }
+  );
+  document.getElementById("destUrl").value = "";
+  loadDestinations();
+}
+
+async function exportCsv() {
+  const data = await gql(`query($p: String!) { exportEventsCsv(projectId: $p) }`, { p: PROJECT });
+  const csv = data.exportEventsCsv || "";
+  const blob = new Blob([csv], { type: "text/csv" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "iris-events.csv";
+  a.click();
+}
+
 function loadAll() {
   loadEventCounts();
   loadFunnel();
@@ -207,6 +358,9 @@ function loadAll() {
   loadSessions();
   loadFlags();
   loadErrors();
+  loadExperiments();
+  loadCohorts();
+  loadDestinations();
 }
 loadAll();
 setInterval(loadAll, 5000);

@@ -63,17 +63,29 @@ in this repo forces it empty so `cc-rs` falls back to `cl.exe`.
 ## Status / what's implemented vs. PostHog parity
 
 Implemented: event capture, autocapture, pageviews, session identification,
-lightweight session replay, funnels, retention, UA-based device/browser/OS
-detection, channel/referrer classification, feature flags (consistent-hash
-rollout %), groups/group-identify, error tracking (`window.onerror` +
-unhandled rejections, grouped by message), web vitals (LCP/CLS), rageclick
-detection, click heatmap coordinates, surveys (fetch + inline widget +
-response capture), and a sandboxed read-only SQL insights query
-(`runQuery`, `events` table only, project-scoped).
+session replay with real incremental DOM diffs (add/remove/attribute/text,
+each targeting a stable per-element id) and a dashboard scrubber that replays
+them, funnels, retention, UA-based device/browser/OS detection,
+channel/referrer classification, feature flags (consistent-hash rollout %),
+groups/group-identify, person `$set` properties, cohorts (event+property
+filter membership), A/B experiments with weighted variant assignment and a
+two-proportion z-test significance engine, webhook destinations (fire an
+HTTP POST on matching events — a data-pipeline "destination" in PostHog
+terms), error tracking (`window.onerror` + unhandled rejections, grouped by
+message), web vitals (LCP/CLS), rageclick detection, click heatmap
+coordinates, surveys (fetch + inline widget + response capture), CSV event
+export, and a sandboxed read-only SQL insights query (`runQuery`, `events`
+table only, project-scoped, keyword/table denylist).
 
-Not yet at full PostHog parity — no experiments/A-B stat engine, no data
-warehouse connectors, no ClickHouse-scale storage (SQLite here), no
-pixel-perfect rrweb replay (this SDK sends mutation-count summaries, not a
-full DOM diff log), no multi-tenant org/RBAC/billing. Structured so each is
-addable as a new `iris-core` module + GraphQL field without touching the SDK
-surface.
+Deliberately out of scope (per explicit instruction): ClickHouse-scale
+storage (SQLite here — fine to demo/small-scale, swap the storage layer for
+real scale), billing, and RBAC/multi-tenant auth. Because there's no
+authn/RBAC layer, the GraphQL API and webhook destinations are trust-the-caller
+— don't expose this server directly to the internet without adding an auth
+layer in front of it. Also not implemented: a full rrweb-grade replay encoder
+(this one mutates the live page DOM with a `data-iris-id` attribute rather
+than maintaining an out-of-band virtual mirror — a deliberate size/complexity
+tradeoff for staying dependency-free) and a data-warehouse sync (dbt-style
+external table connectors) — webhooks cover the common "get data out" case
+instead. Everything above is structured as an `iris-core` module + GraphQL
+field, so remaining gaps are additive, not architectural rewrites.
