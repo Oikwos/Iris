@@ -64,8 +64,16 @@ in this repo forces it empty so `cc-rs` falls back to `cl.exe`.
 
 Implemented: event capture, autocapture, pageviews, session identification,
 lightweight session replay, funnels, retention, UA-based device/browser/OS
-detection, channel/referrer classification.
+detection, channel/referrer classification, feature flags (consistent-hash
+rollout %), groups/group-identify, error tracking (`window.onerror` +
+unhandled rejections, grouped by message), web vitals (LCP/CLS), rageclick
+detection, click heatmap coordinates, surveys (fetch + inline widget +
+response capture), and a sandboxed read-only SQL insights query
+(`runQuery`, `events` table only, project-scoped).
 
-Not yet implemented: feature flags/experiments, cohort/group analytics, SQL
-insights editor, data warehouse connectors, alerting. Structured so they can be
-added as new `iris-core` modules + GraphQL fields without touching the SDK.
+Not yet at full PostHog parity — no experiments/A-B stat engine, no data
+warehouse connectors, no ClickHouse-scale storage (SQLite here), no
+pixel-perfect rrweb replay (this SDK sends mutation-count summaries, not a
+full DOM diff log), no multi-tenant org/RBAC/billing. Structured so each is
+addable as a new `iris-core` module + GraphQL field without touching the SDK
+surface.

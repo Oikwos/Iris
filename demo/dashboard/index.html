@@ -58,6 +58,29 @@
       <div id="replayFrame">Select a session →</div>
     </div>
   </div>
+
+  <div class="grid">
+    <div class="panel">
+      <h2>Feature flags</h2>
+      <div id="flags"></div>
+      <div style="margin-top:10px;display:flex;gap:6px;">
+        <input id="flagKey" placeholder="flag key" style="flex:1;padding:4px;" />
+        <input id="flagRollout" type="number" min="0" max="100" value="100" style="width:60px;padding:4px;" />
+        <button class="refresh" onclick="createFlag()">Add</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Errors</h2>
+      <div id="errors">No errors yet.</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>SQL insights (events table only)</h2>
+    <textarea id="sqlBox" rows="2" style="width:100%;font-family:monospace;padding:6px;box-sizing:border-box;">SELECT event, project_id, COUNT(*) as n FROM events GROUP BY event</textarea>
+    <div style="margin-top:6px;"><button class="refresh" onclick="runSql()">Run</button></div>
+    <pre id="sqlResult" style="font-size:12px;overflow:auto;max-height:200px;"></pre>
+  </div>
 </main>
 
 <script>
@@ -139,11 +162,51 @@ async function loadReplay(sessionId) {
   frame.appendChild(summary);
 }
 
+async function loadFlags() {
+  const data = await gql(`query($p: String!) { featureFlags(projectId: $p) { key active rolloutPercentage } }`, { p: PROJECT });
+  const flags = data.featureFlags || [];
+  document.getElementById("flags").innerHTML = flags.map(f =>
+    `<div class="bar-row"><div style="width:120px">${f.key}</div>
+     <div class="bar" style="width:${Math.round(f.rolloutPercentage * 2)}px;background:${f.active ? '#5b21b6' : '#ccc'}"></div>
+     <div>${f.rolloutPercentage}% ${f.active ? '' : '(off)'}</div></div>`
+  ).join("") || "No flags yet.";
+}
+
+async function createFlag() {
+  const key = document.getElementById("flagKey").value.trim();
+  const rollout = parseFloat(document.getElementById("flagRollout").value) || 0;
+  if (!key) return;
+  await gql(
+    `mutation($p: String!, $k: String!, $r: Float!) { upsertFeatureFlag(projectId: $p, key: $k, active: true, rolloutPercentage: $r) }`,
+    { p: PROJECT, k: key, r: rollout }
+  );
+  document.getElementById("flagKey").value = "";
+  loadFlags();
+}
+
+async function loadErrors() {
+  const data = await gql(`query($p: String!) { errors(projectId: $p) { message count } }`, { p: PROJECT });
+  const errs = data.errors || [];
+  document.getElementById("errors").innerHTML = errs.map(e =>
+    `<div class="bar-row"><div style="flex:1">${e.message}</div><div>${e.count}</div></div>`
+  ).join("") || "No errors yet.";
+}
+
+async function runSql() {
+  const sql = document.getElementById("sqlBox").value;
+  const data = await gql(`query($p: String!, $q: String!) { runQuery(projectId: $p, sql: $q) }`, { p: PROJECT, q: sql });
+  document.getElementById("sqlResult").textContent = data && data.runQuery
+    ? JSON.stringify(JSON.parse(data.runQuery), null, 2)
+    : "No result / query rejected.";
+}
+
 function loadAll() {
   loadEventCounts();
   loadFunnel();
   loadEvents();
   loadSessions();
+  loadFlags();
+  loadErrors();
 }
 loadAll();
 setInterval(loadAll, 5000);
