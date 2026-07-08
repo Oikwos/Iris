@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Iris Demo Shop</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; color: #222; }
+  header { display: flex; justify-content: space-between; align-items: center; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin: 12px 0; display: flex; justify-content: space-between; align-items: center; }
+  button { background: #5b21b6; color: white; border: 0; padding: 8px 16px; border-radius: 6px; cursor: pointer; }
+  button:hover { background: #4c1d95; }
+  a { color: #5b21b6; }
+  footer { margin-top: 40px; font-size: 12px; color: #888; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Iris Demo Shop</h1>
+    <nav><a href="#" id="nav-about">About</a></nav>
+  </header>
+
+  <p>This page is instrumented with the <strong>Iris</strong> tracking SDK — pageviews, clicks,
+  form submits, and session replay are all captured automatically.</p>
+
+  <div class="card">
+    <div><strong>Wireless Headphones</strong><br />$79.99</div>
+    <button class="buy" data-product="headphones">Add to cart</button>
+  </div>
+  <div class="card">
+    <div><strong>Mechanical Keyboard</strong><br />$129.00</div>
+    <button class="buy" data-product="keyboard">Add to cart</button>
+  </div>
+  <div class="card">
+    <div><strong>USB-C Hub</strong><br />$34.50</div>
+    <button class="buy" data-product="hub">Add to cart</button>
+  </div>
+
+  <form id="signup">
+    <h3>Get notified about new products</h3>
+    <input type="email" name="email" placeholder="you@example.com" required />
+    <button type="submit">Sign up</button>
+  </form>
+
+  <footer>Powered by Iris — <a href="/demo/dashboard/">view the dashboard</a></footer>
+
+  <script src="/sdk/iris.js"></script>
+  <script>
+    Iris.init({
+      apiHost: "http://localhost:8787",
+      projectId: "demo-shop",
+      autocapture: true,
+      sessionReplay: true,
+    });
+
+    document.querySelectorAll(".buy").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        Iris.capture("product_added_to_cart", { product: btn.dataset.product });
+        btn.textContent = "Added!";
+        setTimeout(function () { btn.textContent = "Add to cart"; }, 1200);
+      });
+    });
+
+    document.getElementById("signup").addEventListener("submit", function (e) {
+      e.preventDefault();
+      Iris.capture("signup_completed", { email_domain: this.email.value.split("@")[1] || "unknown" });
+      alert("Thanks for signing up!");
+    });
+  </script>
+</body>
+</html>
