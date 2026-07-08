@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Iris Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  :root { color-scheme: light; }
+  body { font-family: system-ui, sans-serif; margin: 0; background: #f7f7fb; color: #1e1e2e; }
+  header { background: #1e1e2e; color: white; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; }
+  header h1 { margin: 0; font-size: 18px; }
+  main { padding: 24px; max-width: 1100px; margin: 0 auto; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .panel { background: white; border-radius: 10px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.08); margin-bottom: 16px; }
+  .panel h2 { margin-top: 0; font-size: 14px; text-transform: uppercase; color: #666; letter-spacing: .04em; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #eee; }
+  .bar-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 13px; }
+  .bar { height: 10px; background: #5b21b6; border-radius: 4px; }
+  .session-item { cursor: pointer; padding: 6px 8px; border-radius: 6px; font-size: 13px; font-family: monospace; }
+  .session-item:hover { background: #f0f0f8; }
+  #replayFrame { width: 100%; height: 420px; border: 1px solid #ddd; border-radius: 8px; overflow: auto; background: white; }
+  button.refresh { background: #5b21b6; color: white; border: 0; padding: 6px 14px; border-radius: 6px; cursor: pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Iris — Analytics Dashboard</h1>
+  <button class="refresh" onclick="loadAll()">Refresh</button>
+</header>
+<main>
+  <div class="grid">
+    <div class="panel">
+      <h2>Event volume</h2>
+      <div id="eventCounts">Loading…</div>
+    </div>
+    <div class="panel">
+      <h2>Signup funnel</h2>
+      <div id="funnel">Loading…</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Recent events</h2>
+    <table>
+      <thead><tr><th>Time</th><th>Event</th><th>Distinct ID</th><th>Session</th><th>Properties</th></tr></thead>
+      <tbody id="eventsBody"></tbody>
+    </table>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <h2>Sessions</h2>
+      <div id="sessions"></div>
+    </div>
+    <div class="panel">
+      <h2>Session replay</h2>
+      <div id="replayFrame">Select a session →</div>
+    </div>
+  </div>
+</main>
+
+<script>
+const API = "http://localhost:8791/graphql";
+const PROJECT = "demo-shop";
+
+async function gql(query, variables) {
+  const res = await fetch(API, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query, variables }),
+  });
+  const json = await res.json();
+  if (json.errors) console.error(json.errors);
+  return json.data;
+}
+
+async function loadEventCounts() {
+  const data = await gql(`query($p: String!) { eventCounts(projectId: $p) { event count } }`, { p: PROJECT });
+  const counts = data.eventCounts || [];
+  const max = Math.max(1, ...counts.map(c => c.count));
+  document.getElementById("eventCounts").innerHTML = counts.map(c =>
+    `<div class="bar-row"><div style="width:120px">${c.event}</div>
+     <div class="bar" style="width:${Math.round((c.count / max) * 200)}px"></div>
+     <div>${c.count}</div></div>`
+  ).join("") || "No events yet.";
+}
+
+async function loadFunnel() {
+  const data = await gql(
+    `query($p: String!, $s: [String!]!) { funnel(projectId: $p, steps: $s) { event count conversionRate } }`,
+    { p: PROJECT, s: ["$pageview", "product_added_to_cart", "signup_completed"] }
+  );
+  const steps = data.funnel || [];
+  document.getElementById("funnel").innerHTML = steps.map(s =>
+    `<div class="bar-row"><div style="width:150px">${s.event}</div>
+     <div class="bar" style="width:${Math.round(s.conversionRate * 200)}px"></div>
+     <div>${s.count} (${Math.round(s.conversionRate * 100)}%)</div></div>`
+  ).join("") || "No data yet.";
+}
+
+async function loadEvents() {
+  const data = await gql(
+    `query($p: String!) { events(projectId: $p, limit: 30) { timestamp event distinctId sessionId properties } }`,
+    { p: PROJECT }
+  );
+  const rows = data.events || [];
+  document.getElementById("eventsBody").innerHTML = rows.map(e =>
+    `<tr><td>${new Date(e.timestamp).toLocaleTimeString()}</td><td>${e.event}</td>
+     <td>${(e.distinctId || "").slice(0, 14)}</td><td>${(e.sessionId || "").slice(0, 8)}</td>
+     <td><code>${(e.properties || "").slice(0, 60)}</code></td></tr>`
+  ).join("");
+}
+
+async function loadSessions() {
+  const data = await gql(`query($p: String!) { sessions(projectId: $p, limit: 20) }`, { p: PROJECT });
+  const sessions = data.sessions || [];
+  document.getElementById("sessions").innerHTML = sessions.map(s =>
+    `<div class="session-item" onclick="loadReplay('${s}')">${s}</div>`
+  ).join("") || "No sessions yet.";
+}
+
+async function loadReplay(sessionId) {
+  const frame = document.getElementById("replayFrame");
+  frame.textContent = "Loading replay…";
+  const data = await gql(
+    `query($p: String!, $s: String!) { replay(projectId: $p, sessionId: $s) { seq data timestamp } }`,
+    { p: PROJECT, s: sessionId }
+  );
+  const chunks = data.replay || [];
+  const snapshot = chunks.find(c => { try { return JSON.parse(c.data).type === "snapshot"; } catch { return false; } });
+  const mutationChunks = chunks.filter(c => c !== snapshot);
+  if (!snapshot) { frame.textContent = "No snapshot recorded for this session."; return; }
+  const html = JSON.parse(snapshot.data).html;
+  frame.innerHTML = `<div style="transform:scale(0.6);transform-origin:top left;width:166%;pointer-events:none">${html}</div>`;
+  const summary = document.createElement("div");
+  summary.style.cssText = "font-size:12px;color:#666;padding:6px;border-top:1px solid #eee;";
+  summary.textContent = `${mutationChunks.length} mutation chunk(s) captured after initial snapshot.`;
+  frame.appendChild(summary);
+}
+
+function loadAll() {
+  loadEventCounts();
+  loadFunnel();
+  loadEvents();
+  loadSessions();
+}
+loadAll();
+setInterval(loadAll, 5000);
+</script>
+</body>
+</html>

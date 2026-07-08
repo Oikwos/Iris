@@ -54,9 +54,10 @@ async fn main() -> anyhow::Result<()> {
         .layer(cors)
         .layer(TraceLayer::new_for_http());
 
-    let addr = "0.0.0.0:8787";
+    let port = std::env::var("PORT").unwrap_or_else(|_| "8791".to_string());
+    let addr = format!("0.0.0.0:{port}");
     tracing::info!("Iris server listening on http://{addr}");
-    tracing::info!("GraphiQL: http://localhost:8787/graphql");
+    tracing::info!("GraphiQL: http://localhost:{port}/graphql");
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
     Ok(())
