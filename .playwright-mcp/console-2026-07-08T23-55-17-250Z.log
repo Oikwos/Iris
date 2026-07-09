@@ -1,2 +1,0 @@
-[   98625ms] Error: test-crash-for-iris
-    at eval (eval at <anonymous> (eval at evaluate (:303:30)), <anonymous>:1:41)
