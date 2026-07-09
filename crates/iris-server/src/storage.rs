@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use iris_core::experiments::Variant;
 use iris_core::flags::FeatureFlag;
 use iris_core::funnel::EventRow;
@@ -26,17 +26,23 @@ impl Storage {
     }
 
     async fn migrate(&self) -> Result<()> {
+        // `id` is deliberately NOT the primary key: a random UUID as a TEXT primary key forces
+        // SQLite to insert into its B-tree at random positions (vs. appending), causing page
+        // splits/fragmentation that bloat the file and slow writes. Letting SQLite use its
+        // implicit sequential rowid as the physical key — and keeping `id` as a plain unindexed
+        // column, since nothing ever looks an event up by id — keeps inserts append-only.
+        // `timestamp` is unix milliseconds (INTEGER, 8 bytes) instead of an RFC3339 string
+        // (~30 bytes). ip/user_agent moved to `sessions` (recorded once per session instead of
+        // repeated on every event in it).
         sqlx::query(
             r#"CREATE TABLE IF NOT EXISTS events (
-                id TEXT PRIMARY KEY,
+                id TEXT NOT NULL,
                 project_id TEXT NOT NULL,
                 distinct_id TEXT NOT NULL,
                 session_id TEXT,
                 event TEXT NOT NULL,
                 properties TEXT NOT NULL,
-                timestamp TEXT NOT NULL,
-                ip TEXT,
-                user_agent TEXT
+                timestamp INTEGER NOT NULL
             )"#,
         )
         .execute(&self.pool)
@@ -47,14 +53,26 @@ impl Storage {
             .execute(&self.pool).await?;
 
         sqlx::query(
+            r#"CREATE TABLE IF NOT EXISTS sessions (
+                project_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                ip TEXT,
+                user_agent TEXT,
+                PRIMARY KEY (project_id, session_id)
+            )"#,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
             r#"CREATE TABLE IF NOT EXISTS replay_chunks (
-                id TEXT PRIMARY KEY,
+                id TEXT NOT NULL,
                 project_id TEXT NOT NULL,
                 session_id TEXT NOT NULL,
                 distinct_id TEXT NOT NULL,
                 seq INTEGER NOT NULL,
                 data TEXT NOT NULL,
-                timestamp TEXT NOT NULL
+                timestamp INTEGER NOT NULL
             )"#,
         )
         .execute(&self.pool)
@@ -503,8 +521,8 @@ impl Storage {
             user_agent,
         };
         sqlx::query(
-            "INSERT INTO events (id, project_id, distinct_id, session_id, event, properties, timestamp, ip, user_agent)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO events (id, project_id, distinct_id, session_id, event, properties, timestamp)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(ev.id.to_string())
         .bind(&ev.project_id)
@@ -512,24 +530,26 @@ impl Storage {
         .bind(&ev.session_id)
         .bind(&ev.event)
         .bind(ev.properties.to_string())
-        .bind(ev.timestamp.to_rfc3339())
-        .bind(&ev.ip)
-        .bind(&ev.user_agent)
+        .bind(ev.timestamp.timestamp_millis())
         .execute(&self.pool)
         .await?;
 
+        if let Some(session_id) = &ev.session_id {
+            self.upsert_session(&ev.project_id, session_id, ev.ip.as_deref(), ev.user_agent.as_deref()).await?;
+        }
         self.upsert_person(&ev.project_id, &ev.distinct_id, ev.timestamp).await?;
         self.fire_webhooks(&ev).await;
         Ok(ev)
     }
 
     /// Batched ingestion path for /batch: one transaction for all event inserts (instead of
-    /// an implicit auto-commit per row) and one person upsert per unique distinct_id in the
-    /// batch (instead of one per event) — the two changes that mattered for /batch throughput.
+    /// an implicit auto-commit per row), one person upsert per unique distinct_id in the batch,
+    /// and one session upsert per unique session_id — all deduped instead of once-per-event.
     pub async fn insert_events_batch(&self, reqs: &[CaptureRequest], ip: Option<String>, user_agent: Option<String>) -> Result<Vec<Event>> {
         let mut tx = self.pool.begin().await?;
         let mut events = Vec::with_capacity(reqs.len());
         let mut latest_per_person: std::collections::HashMap<(String, String), DateTime<Utc>> = std::collections::HashMap::new();
+        let mut sessions_seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
 
         for req in reqs {
             let ev = Event {
@@ -544,8 +564,8 @@ impl Storage {
                 user_agent: user_agent.clone(),
             };
             sqlx::query(
-                "INSERT INTO events (id, project_id, distinct_id, session_id, event, properties, timestamp, ip, user_agent)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO events (id, project_id, distinct_id, session_id, event, properties, timestamp)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(ev.id.to_string())
             .bind(&ev.project_id)
@@ -553,14 +573,15 @@ impl Storage {
             .bind(&ev.session_id)
             .bind(&ev.event)
             .bind(ev.properties.to_string())
-            .bind(ev.timestamp.to_rfc3339())
-            .bind(&ev.ip)
-            .bind(&ev.user_agent)
+            .bind(ev.timestamp.timestamp_millis())
             .execute(&mut *tx)
             .await?;
 
             let key = (ev.project_id.clone(), ev.distinct_id.clone());
             latest_per_person.entry(key).and_modify(|t| { if ev.timestamp > *t { *t = ev.timestamp; } }).or_insert(ev.timestamp);
+            if let Some(session_id) = &ev.session_id {
+                sessions_seen.insert((ev.project_id.clone(), session_id.clone()));
+            }
             events.push(ev);
         }
 
@@ -578,12 +599,39 @@ impl Storage {
             .await?;
         }
 
+        for (project_id, session_id) in &sessions_seen {
+            sqlx::query(
+                r#"INSERT INTO sessions (project_id, session_id, ip, user_agent) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(project_id, session_id) DO NOTHING"#,
+            )
+            .bind(project_id)
+            .bind(session_id)
+            .bind(&ip)
+            .bind(&user_agent)
+            .execute(&mut *tx)
+            .await?;
+        }
+
         tx.commit().await?;
 
         for ev in &events {
             self.fire_webhooks(ev).await;
         }
         Ok(events)
+    }
+
+    async fn upsert_session(&self, project_id: &str, session_id: &str, ip: Option<&str>, user_agent: Option<&str>) -> Result<()> {
+        sqlx::query(
+            r#"INSERT INTO sessions (project_id, session_id, ip, user_agent) VALUES (?, ?, ?, ?)
+               ON CONFLICT(project_id, session_id) DO NOTHING"#,
+        )
+        .bind(project_id)
+        .bind(session_id)
+        .bind(ip)
+        .bind(user_agent)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     async fn fire_webhooks(&self, ev: &Event) {
@@ -626,7 +674,7 @@ impl Storage {
 
     pub async fn recent_events(&self, project_id: &str, limit: i64) -> Result<Vec<Event>> {
         let rows = sqlx::query_as::<_, EventRowDb>(
-            "SELECT id, project_id, distinct_id, session_id, event, properties, timestamp, ip, user_agent
+            "SELECT id, project_id, distinct_id, session_id, event, properties, timestamp
              FROM events WHERE project_id = ? ORDER BY timestamp DESC LIMIT ?",
         )
         .bind(project_id)
@@ -637,7 +685,7 @@ impl Storage {
     }
 
     pub async fn events_for_funnel(&self, project_id: &str) -> Result<Vec<EventRow>> {
-        let rows = sqlx::query_as::<_, (String, String, String)>(
+        let rows = sqlx::query_as::<_, (String, String, i64)>(
             "SELECT distinct_id, event, timestamp FROM events WHERE project_id = ?",
         )
         .bind(project_id)
@@ -646,11 +694,7 @@ impl Storage {
         Ok(rows
             .into_iter()
             .filter_map(|(distinct_id, event, ts)| {
-                DateTime::parse_from_rfc3339(&ts).ok().map(|t| EventRow {
-                    distinct_id,
-                    event,
-                    timestamp: t.with_timezone(&Utc),
-                })
+                Utc.timestamp_millis_opt(ts).single().map(|timestamp| EventRow { distinct_id, event, timestamp })
             })
             .collect())
     }
@@ -688,7 +732,7 @@ impl Storage {
         .bind(distinct_id)
         .bind(seq)
         .bind(data.to_string())
-        .bind(Utc::now().to_rfc3339())
+        .bind(Utc::now().timestamp_millis())
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -715,9 +759,7 @@ struct EventRowDb {
     session_id: Option<String>,
     event: String,
     properties: String,
-    timestamp: String,
-    ip: Option<String>,
-    user_agent: Option<String>,
+    timestamp: i64,
 }
 
 impl From<EventRowDb> for Event {
@@ -729,9 +771,9 @@ impl From<EventRowDb> for Event {
             session_id: r.session_id,
             event: r.event,
             properties: serde_json::from_str(&r.properties).unwrap_or(serde_json::Value::Null),
-            timestamp: DateTime::parse_from_rfc3339(&r.timestamp).map(|t| t.with_timezone(&Utc)).unwrap_or_else(|_| Utc::now()),
-            ip: r.ip,
-            user_agent: r.user_agent,
+            timestamp: Utc.timestamp_millis_opt(r.timestamp).single().unwrap_or_else(Utc::now),
+            ip: None,
+            user_agent: None,
         }
     }
 }
@@ -744,7 +786,7 @@ struct ReplayChunkDb {
     distinct_id: String,
     seq: i64,
     data: String,
-    timestamp: String,
+    timestamp: i64,
 }
 
 impl From<ReplayChunkDb> for ReplayChunk {
@@ -756,7 +798,7 @@ impl From<ReplayChunkDb> for ReplayChunk {
             distinct_id: r.distinct_id,
             seq: r.seq,
             data: serde_json::from_str(&r.data).unwrap_or(serde_json::Value::Null),
-            timestamp: DateTime::parse_from_rfc3339(&r.timestamp).map(|t| t.with_timezone(&Utc)).unwrap_or_else(|_| Utc::now()),
+            timestamp: Utc.timestamp_millis_opt(r.timestamp).single().unwrap_or_else(Utc::now),
         }
     }
 }
