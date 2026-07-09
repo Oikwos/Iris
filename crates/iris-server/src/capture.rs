@@ -37,13 +37,10 @@ pub async fn capture_batch(
 ) -> (StatusCode, Json<serde_json::Value>) {
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).map(String::from);
     let ip = client_ip(&headers);
-    let mut count = 0;
-    for item in &req.batch {
-        if state.storage.insert_event(item, ip.clone(), ua.clone()).await.is_ok() {
-            count += 1;
-        }
+    match state.storage.insert_events_batch(&req.batch, ip, ua).await {
+        Ok(events) => (StatusCode::OK, Json(json!({"status": "ok", "accepted": events.len()}))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))),
     }
-    (StatusCode::OK, Json(json!({"status": "ok", "accepted": count})))
 }
 
 #[derive(serde::Deserialize)]

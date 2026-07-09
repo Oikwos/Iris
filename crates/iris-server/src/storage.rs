@@ -16,6 +16,10 @@ pub struct Storage {
 impl Storage {
     pub async fn connect(url: &str) -> Result<Self> {
         let pool = SqlitePoolOptions::new().max_connections(10).connect(url).await?;
+        // WAL lets readers (dashboard queries) run concurrently with writers (ingestion)
+        // instead of blocking on SQLite's default rollback-journal exclusive lock.
+        sqlx::query("PRAGMA journal_mode=WAL").execute(&pool).await?;
+        sqlx::query("PRAGMA synchronous=NORMAL").execute(&pool).await?;
         let s = Self { pool, http: reqwest::Client::new() };
         s.migrate().await?;
         Ok(s)
@@ -517,6 +521,69 @@ impl Storage {
         self.upsert_person(&ev.project_id, &ev.distinct_id, ev.timestamp).await?;
         self.fire_webhooks(&ev).await;
         Ok(ev)
+    }
+
+    /// Batched ingestion path for /batch: one transaction for all event inserts (instead of
+    /// an implicit auto-commit per row) and one person upsert per unique distinct_id in the
+    /// batch (instead of one per event) — the two changes that mattered for /batch throughput.
+    pub async fn insert_events_batch(&self, reqs: &[CaptureRequest], ip: Option<String>, user_agent: Option<String>) -> Result<Vec<Event>> {
+        let mut tx = self.pool.begin().await?;
+        let mut events = Vec::with_capacity(reqs.len());
+        let mut latest_per_person: std::collections::HashMap<(String, String), DateTime<Utc>> = std::collections::HashMap::new();
+
+        for req in reqs {
+            let ev = Event {
+                id: Uuid::new_v4(),
+                project_id: req.project_id.clone(),
+                distinct_id: req.distinct_id.clone(),
+                session_id: req.session_id.clone(),
+                event: req.event.clone(),
+                properties: req.properties.clone(),
+                timestamp: req.timestamp.unwrap_or_else(Utc::now),
+                ip: ip.clone(),
+                user_agent: user_agent.clone(),
+            };
+            sqlx::query(
+                "INSERT INTO events (id, project_id, distinct_id, session_id, event, properties, timestamp, ip, user_agent)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(ev.id.to_string())
+            .bind(&ev.project_id)
+            .bind(&ev.distinct_id)
+            .bind(&ev.session_id)
+            .bind(&ev.event)
+            .bind(ev.properties.to_string())
+            .bind(ev.timestamp.to_rfc3339())
+            .bind(&ev.ip)
+            .bind(&ev.user_agent)
+            .execute(&mut *tx)
+            .await?;
+
+            let key = (ev.project_id.clone(), ev.distinct_id.clone());
+            latest_per_person.entry(key).and_modify(|t| { if ev.timestamp > *t { *t = ev.timestamp; } }).or_insert(ev.timestamp);
+            events.push(ev);
+        }
+
+        for ((project_id, distinct_id), ts) in &latest_per_person {
+            sqlx::query(
+                r#"INSERT INTO persons (project_id, distinct_id, properties, first_seen, last_seen)
+                   VALUES (?, ?, '{}', ?, ?)
+                   ON CONFLICT(project_id, distinct_id) DO UPDATE SET last_seen = excluded.last_seen"#,
+            )
+            .bind(project_id)
+            .bind(distinct_id)
+            .bind(ts.to_rfc3339())
+            .bind(ts.to_rfc3339())
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+
+        for ev in &events {
+            self.fire_webhooks(ev).await;
+        }
+        Ok(events)
     }
 
     async fn fire_webhooks(&self, ev: &Event) {
