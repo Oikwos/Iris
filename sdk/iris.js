@@ -324,6 +324,15 @@
         scheduled = false;
       }, 500);
     }
+    // The 500ms debounce above is lost on navigation/tab-close (setTimeout doesn't survive
+    // unload) — without this, whatever the user did in the last half-second of a session
+    // (often the most interesting part, e.g. the click that leaves the page) never reaches
+    // the server. Flush synchronously via sendBeacon on both signals for browser coverage.
+    var flushOnExit = function () {
+      if (pending.length) self._sendReplayChunk({ type: "diffs", events: pending.splice(0) }, true);
+    };
+    window.addEventListener("pagehide", flushOnExit);
+    window.addEventListener("beforeunload", flushOnExit);
 
     if (window.MutationObserver) {
       var observer = new MutationObserver(function (mutations) {
@@ -365,9 +374,19 @@
       pending.push({ t: Date.now(), type: "scroll", x: window.scrollX, y: window.scrollY });
       scheduleFlush();
     }, true);
+
+    // Text typed into inputs/textareas isn't a DOM mutation (value is a property, not an
+    // attribute), so MutationObserver never sees it — needs its own listener.
+    document.addEventListener("input", function (e) {
+      var el = e.target;
+      if (!el || (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA" && el.tagName !== "SELECT")) return;
+      var isPassword = el.type === "password";
+      pending.push({ t: Date.now(), type: "input", id: irisId(el), value: isPassword ? "•".repeat(el.value.length) : el.value });
+      scheduleFlush();
+    }, true);
   };
 
-  Iris.prototype._sendReplayChunk = function (data) {
+  Iris.prototype._sendReplayChunk = function (data, useBeacon) {
     if (!this._config) return;
     var url = this._config.apiHost + "/replay";
     var payload = JSON.stringify({
@@ -377,7 +396,11 @@
       seq: this._replaySeq++,
       data: data,
     });
-    fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: payload, keepalive: true }).catch(function () {});
+    if (useBeacon && navigator.sendBeacon) {
+      navigator.sendBeacon(url, new Blob([payload], { type: "application/json" }));
+    } else {
+      fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: payload, keepalive: true }).catch(function () {});
+    }
   };
 
   window.Iris = window.Iris || new Iris();
