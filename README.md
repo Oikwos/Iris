@@ -90,17 +90,3 @@ rejections, grouped by message), web vitals (LCP/CLS), rageclick detection, clic
 heatmap coordinates, surveys (fetch + inline widget + response capture), CSV event
 export, and a sandboxed read-only SQL insights query (`runQuery`, `events` table
 only, project-scoped, keyword/table denylist).
-
-## Deliberately out of scope
-
-ClickHouse-scale storage (SQLite here — fine up to several million events, swap the
-storage layer for real scale), billing, and RBAC/multi-tenant auth. Because there's
-no authn/RBAC layer, the GraphQL API and webhook destinations are trust-the-caller
-— don't expose this server directly to the internet without adding an auth layer in
-front of it. Also not implemented: a full rrweb-grade replay encoder (this one
-mutates the live page DOM with a `data-iris-id` attribute rather than maintaining an
-out-of-band virtual mirror — a deliberate size/complexity tradeoff for staying
-dependency-free) and a data-warehouse sync (dbt-style external table connectors) —
-webhooks cover the common "get data out" case instead. Everything above is
-structured as an `iris-core` module + GraphQL field, so remaining gaps are
-additive, not architectural rewrites.
