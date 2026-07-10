@@ -14,11 +14,10 @@ feature set: event tracking, autocapture, session replay, funnels, retention.
   the query layer's shape).
 - `sdk/iris.js` — dependency-free browser tracker (~6kb unminified). Autocapture for
   pageviews/clicks/form submits, session management, lightweight session replay
-  (DOM snapshot + throttled mutation/scroll/mouse capture), custom `capture()` API,
+  (DOM snapshot + throttled mutation/scroll/mouse/input capture), custom `capture()` API,
   batched delivery with `sendBeacon` on unload.
-- `demo/site` — example e-commerce page instrumented with the SDK.
-- `demo/dashboard` — example analytics UI: event volume, funnel, live event table,
-  session list, and a replay viewer, all driven by GraphQL queries.
+
+See `DOC.md` for a full, non-technical feature walkthrough.
 
 ## Running
 
@@ -26,11 +25,7 @@ feature set: event tracking, autocapture, session replay, funnels, retention.
 cargo run -p iris-server
 ```
 
-Server listens on `:8791` (override with `PORT`). Then open:
-
-- `http://localhost:8791/demo/site/` — the instrumented demo shop
-- `http://localhost:8791/demo/dashboard/` — the analytics dashboard
-- `http://localhost:8791/graphql` — GraphiQL
+Server listens on `:8791` (override with `PORT`). Then open `http://localhost:8791/graphql` for GraphiQL.
 
 ## Embedding in your own site
 

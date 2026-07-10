@@ -47,8 +47,6 @@ async fn main() -> anyhow::Result<()> {
         .route("/batch", post(capture::capture_batch))
         .route("/replay", post(capture::capture_replay))
         .route("/health", get(health))
-        .nest_service("/demo/site", ServeDir::new("demo/site"))
-        .nest_service("/demo/dashboard", ServeDir::new("demo/dashboard"))
         .nest_service("/sdk", ServeDir::new("sdk"))
         .with_state(state)
         .layer(cors)
