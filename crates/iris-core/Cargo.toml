@@ -16,3 +16,6 @@ version = "0.13"
 
 [dependencies.regex]
 version = "1"
+
+[dependencies.maxminddb]
+version = "0.29"

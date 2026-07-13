@@ -32,6 +32,43 @@ cargo run -p iris-server
 Server listens on `:8791` (override with `PORT`). Then open `http://localhost:8791/graphql`
 for GraphiQL.
 
+### GeoIP (automatic, no signup)
+
+Session IPs are resolved to country/city/coordinates automatically — no MaxMind account
+or license key needed. On first boot (and weekly after that) the server downloads a free
+GeoLite2-derived City database from
+[sapics/ip-location-db](https://github.com/sapics/ip-location-db) (both IPv4 and IPv6,
+cached under `./data/geoip`) and reads it locally; no visitor IP is ever sent to a
+third-party geolocation API. If the download fails (no network egress, air-gapped
+deployment) the server still starts fine — geo fields just stay empty.
+
+To use your own database instead (e.g. an official combined MaxMind
+GeoLite2-City/GeoIP2-City `.mmdb`, for better accuracy or an air-gapped deploy), set
+`GEOIP_DB_PATH` and auto-download is skipped entirely:
+
+```
+GEOIP_DB_PATH=/path/to/GeoLite2-City.mmdb cargo run -p iris-server
+```
+
+Query the result once data has flowed in:
+
+```graphql
+query {
+  sessionGeo(projectId: "your-project", sessionId: "some-session-id") {
+    countryCode
+    countryName
+    city
+    region
+    latitude
+    longitude
+  }
+  sessionsByCountry(projectId: "your-project") {
+    countryName
+    count
+  }
+}
+```
+
 ## Embedding in your own site
 
 ```html
@@ -52,7 +89,8 @@ for GraphiQL.
 
 Queries: `events`, `eventCounts`, `sessions`, `replay`, `funnel`, `retention`,
 `featureFlags`, `isFeatureEnabled`, `experimentVariant`, `experiments`, `experimentResults`,
-`cohorts`, `groups`, `surveys`, `errors`, `destinations`, `exportEventsCsv`, `runQuery`.
+`cohorts`, `groups`, `surveys`, `errors`, `destinations`, `exportEventsCsv`, `runQuery`,
+`sessionGeo`, `sessionsByCountry`.
 
 Mutations: `capture` (prefer `/capture`/`/batch` REST routes for the SDK's own
 traffic — GraphQL mutation is for server-side/backend integrations),
@@ -81,7 +119,9 @@ in this repo forces it empty so `cc-rs` falls back to `cl.exe`.
 Event capture, autocapture, pageviews, session identification, session replay with
 real incremental DOM diffs (add/remove/attribute/text/input, each targeting a stable
 per-element id, replayable with a real-time scrubber), funnels, retention, UA-based
-device/browser/OS detection, channel/referrer classification, feature flags
+device/browser/OS detection, channel/referrer classification, GeoIP-based session
+location (country/city/coordinates, auto-downloaded MaxMind-format mmdb — offline
+lookups, no signup, bring your own `.mmdb` optionally), feature flags
 (consistent-hash rollout %), groups/group-identify, person `$set` properties,
 cohorts (event+property filter membership), A/B experiments with weighted variant
 assignment and a two-proportion z-test significance engine, webhook destinations

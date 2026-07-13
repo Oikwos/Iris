@@ -105,3 +105,14 @@ pub struct DeviceInfo {
     pub os_version: Option<String>,
     pub device_type: Option<String>,
 }
+
+/// IP-derived location, resolved once per session (see `geo::GeoLookup`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GeoInfo {
+    pub country_code: Option<String>,
+    pub country_name: Option<String>,
+    pub city: Option<String>,
+    pub region: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+}

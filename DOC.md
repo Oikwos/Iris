@@ -32,6 +32,9 @@ C'est tout. À partir de là, Iris enregistre automatiquement l'activité des vi
   après 30 minutes d'inactivité.
 - **Navigateur, système d'exploitation, type d'appareil** — déduits automatiquement
   de la requête, sans rien demander au visiteur.
+- **Pays, ville, coordonnées approximatives** — déduits de l'adresse IP, si une base
+  GeoIP locale (MaxMind) est configurée sur le serveur. Sans elle, ces informations
+  restent simplement vides ; aucune adresse IP n'est envoyée à un service tiers.
 - **Provenance du trafic** — recherche organique, réseaux sociaux, référent direct,
   ou lien avec paramètres de campagne (UTM).
 - **Clics de frustration ("rageclick")** — quand un visiteur clique plusieurs fois
@@ -105,3 +108,9 @@ Comme Iris est auto-hébergé, les données ne quittent jamais le serveur qu'on
 contrôle. Il n'y a en revanche pas de système de connexion/permissions intégré : le
 serveur ne doit pas être exposé directement sur Internet sans ajouter une protection
 d'accès devant (mot de passe, VPN, etc.).
+
+La géolocalisation (pays/ville) fonctionne de la même façon : le serveur télécharge
+automatiquement une base de données gratuite au démarrage (aucune inscription requise)
+et la garde en local — l'adresse IP d'un visiteur n'est jamais transmise à un service
+externe pour être localisée. Sans accès Internet au démarrage, la géolocalisation reste
+simplement désactivée, le reste d'Iris continue de fonctionner normalement.

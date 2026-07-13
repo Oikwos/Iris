@@ -3,7 +3,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use iris_core::experiments::Variant;
 use iris_core::flags::FeatureFlag;
 use iris_core::funnel::EventRow;
-use iris_core::{CaptureRequest, Cohort, Destination, Event, Experiment, Group, ReplayChunk, Survey};
+use iris_core::{CaptureRequest, Cohort, Destination, Event, Experiment, GeoInfo, Group, ReplayChunk, Survey};
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use uuid::Uuid;
 
@@ -63,6 +63,18 @@ impl Storage {
         )
         .execute(&self.pool)
         .await?;
+        // Added after the initial release, so existing DBs need these backfilled onto the
+        // table above rather than relying on CREATE TABLE (a no-op once the table exists).
+        for (column, decl) in [
+            ("country_code", "TEXT"),
+            ("country_name", "TEXT"),
+            ("city", "TEXT"),
+            ("region", "TEXT"),
+            ("latitude", "REAL"),
+            ("longitude", "REAL"),
+        ] {
+            self.ensure_column("sessions", column, decl).await?;
+        }
 
         sqlx::query(
             r#"CREATE TABLE IF NOT EXISTS replay_chunks (
@@ -165,6 +177,21 @@ impl Storage {
         .execute(&self.pool)
         .await?;
 
+        Ok(())
+    }
+
+    async fn ensure_column(&self, table: &str, column: &str, decl: &str) -> Result<()> {
+        let exists: Option<(String,)> = sqlx::query_as(&format!(
+            "SELECT name FROM pragma_table_info('{table}') WHERE name = ?"
+        ))
+        .bind(column)
+        .fetch_optional(&self.pool)
+        .await?;
+        if exists.is_none() {
+            sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))
+                .execute(&self.pool)
+                .await?;
+        }
         Ok(())
     }
 
@@ -508,7 +535,7 @@ impl Storage {
         Ok(out)
     }
 
-    pub async fn insert_event(&self, req: &CaptureRequest, ip: Option<String>, user_agent: Option<String>) -> Result<Event> {
+    pub async fn insert_event(&self, req: &CaptureRequest, ip: Option<String>, user_agent: Option<String>, geo: GeoInfo) -> Result<Event> {
         let ev = Event {
             id: Uuid::new_v4(),
             project_id: req.project_id.clone(),
@@ -535,7 +562,7 @@ impl Storage {
         .await?;
 
         if let Some(session_id) = &ev.session_id {
-            self.upsert_session(&ev.project_id, session_id, ev.ip.as_deref(), ev.user_agent.as_deref()).await?;
+            self.upsert_session(&ev.project_id, session_id, ev.ip.as_deref(), ev.user_agent.as_deref(), &geo).await?;
         }
         self.upsert_person(&ev.project_id, &ev.distinct_id, ev.timestamp).await?;
         self.fire_webhooks(&ev).await;
@@ -545,7 +572,7 @@ impl Storage {
     /// Batched ingestion path for /batch: one transaction for all event inserts (instead of
     /// an implicit auto-commit per row), one person upsert per unique distinct_id in the batch,
     /// and one session upsert per unique session_id — all deduped instead of once-per-event.
-    pub async fn insert_events_batch(&self, reqs: &[CaptureRequest], ip: Option<String>, user_agent: Option<String>) -> Result<Vec<Event>> {
+    pub async fn insert_events_batch(&self, reqs: &[CaptureRequest], ip: Option<String>, user_agent: Option<String>, geo: GeoInfo) -> Result<Vec<Event>> {
         let mut tx = self.pool.begin().await?;
         let mut events = Vec::with_capacity(reqs.len());
         let mut latest_per_person: std::collections::HashMap<(String, String), DateTime<Utc>> = std::collections::HashMap::new();
@@ -601,13 +628,20 @@ impl Storage {
 
         for (project_id, session_id) in &sessions_seen {
             sqlx::query(
-                r#"INSERT INTO sessions (project_id, session_id, ip, user_agent) VALUES (?, ?, ?, ?)
+                r#"INSERT INTO sessions (project_id, session_id, ip, user_agent, country_code, country_name, city, region, latitude, longitude)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(project_id, session_id) DO NOTHING"#,
             )
             .bind(project_id)
             .bind(session_id)
             .bind(&ip)
             .bind(&user_agent)
+            .bind(&geo.country_code)
+            .bind(&geo.country_name)
+            .bind(&geo.city)
+            .bind(&geo.region)
+            .bind(geo.latitude)
+            .bind(geo.longitude)
             .execute(&mut *tx)
             .await?;
         }
@@ -620,15 +654,22 @@ impl Storage {
         Ok(events)
     }
 
-    async fn upsert_session(&self, project_id: &str, session_id: &str, ip: Option<&str>, user_agent: Option<&str>) -> Result<()> {
+    async fn upsert_session(&self, project_id: &str, session_id: &str, ip: Option<&str>, user_agent: Option<&str>, geo: &GeoInfo) -> Result<()> {
         sqlx::query(
-            r#"INSERT INTO sessions (project_id, session_id, ip, user_agent) VALUES (?, ?, ?, ?)
+            r#"INSERT INTO sessions (project_id, session_id, ip, user_agent, country_code, country_name, city, region, latitude, longitude)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(project_id, session_id) DO NOTHING"#,
         )
         .bind(project_id)
         .bind(session_id)
         .bind(ip)
         .bind(user_agent)
+        .bind(&geo.country_code)
+        .bind(&geo.country_name)
+        .bind(&geo.city)
+        .bind(&geo.region)
+        .bind(geo.latitude)
+        .bind(geo.longitude)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -702,6 +743,32 @@ impl Storage {
     pub async fn event_counts_by_name(&self, project_id: &str) -> Result<Vec<(String, i64)>> {
         let rows = sqlx::query_as::<_, (String, i64)>(
             "SELECT event, COUNT(*) as c FROM events WHERE project_id = ? GROUP BY event ORDER BY c DESC",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    pub async fn session_geo(&self, project_id: &str, session_id: &str) -> Result<Option<GeoInfo>> {
+        let row = sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>, Option<String>, Option<f64>, Option<f64>)>(
+            "SELECT country_code, country_name, city, region, latitude, longitude FROM sessions
+             WHERE project_id = ? AND session_id = ?",
+        )
+        .bind(project_id)
+        .bind(session_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(country_code, country_name, city, region, latitude, longitude)| GeoInfo {
+            country_code, country_name, city, region, latitude, longitude,
+        }))
+    }
+
+    /// Distinct-session count per country, for a "visitors by country" breakdown.
+    pub async fn sessions_by_country(&self, project_id: &str) -> Result<Vec<(Option<String>, Option<String>, i64)>> {
+        let rows = sqlx::query_as::<_, (Option<String>, Option<String>, i64)>(
+            r#"SELECT country_code, country_name, COUNT(*) as c FROM sessions
+               WHERE project_id = ? GROUP BY country_code ORDER BY c DESC"#,
         )
         .bind(project_id)
         .fetch_all(&self.pool)
