@@ -6,8 +6,10 @@ mod storage;
 use std::sync::Arc;
 
 use async_graphql::{EmptySubscription, Schema};
-use async_graphql_axum::GraphQL;
+use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
 use axum::{
+    extract::State,
+    http::HeaderMap,
     response::{Html, IntoResponse},
     routing::{get, post},
     Router,
@@ -21,10 +23,17 @@ use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
 pub struct AppState {
     pub storage: Storage,
     pub geo: Arc<GeoLookup>,
+    pub schema: IrisSchema,
 }
 
 async fn graphiql() -> impl IntoResponse {
     Html(async_graphql::http::GraphiQLSource::build().endpoint("/graphql").finish())
+}
+
+async fn graphql_handler(State(state): State<AppState>, headers: HeaderMap, req: GraphQLRequest) -> GraphQLResponse {
+    // Headers ride along in the request's context data so resolvers (e.g. `capture`) can read
+    // Origin/Referer for the same per-project check the REST ingestion routes apply.
+    state.schema.execute(req.into_inner().data(headers)).await.into()
 }
 
 async fn health() -> &'static str {
@@ -48,16 +57,16 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("GeoIP enrichment disabled: no usable database (auto-download may have failed, or GEOIP_DB_PATH points at an unreadable file)");
     }
 
-    let state = AppState { storage: storage.clone(), geo };
-
     let schema: IrisSchema = Schema::build(QueryRoot, MutationRoot, EmptySubscription)
-        .data(storage)
+        .data(storage.clone())
         .finish();
+
+    let state = AppState { storage, geo, schema };
 
     let cors = CorsLayer::very_permissive();
 
     let app = Router::new()
-        .route("/graphql", get(graphiql).post_service(GraphQL::new(schema)))
+        .route("/graphql", get(graphiql).post(graphql_handler))
         .route("/capture", post(capture::capture_one))
         .route("/batch", post(capture::capture_batch))
         .route("/replay", post(capture::capture_replay))

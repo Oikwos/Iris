@@ -114,3 +114,13 @@ automatiquement une base de données gratuite au démarrage (aucune inscription 
 et la garde en local — l'adresse IP d'un visiteur n'est jamais transmise à un service
 externe pour être localisée. Sans accès Internet au démarrage, la géolocalisation reste
 simplement désactivée, le reste d'Iris continue de fonctionner normalement.
+
+Par défaut, n'importe quel site connaissant l'identifiant d'un projet pourrait lui
+envoyer des faux événements. Pour l'empêcher, on peut déclarer dans l'admin GraphQL
+les domaines sur lesquels un projet est réellement installé (`upsertProject`) : une
+fois ça fait, le serveur refuse les événements qui n'arrivent pas depuis un de ces
+domaines. C'est le même principe que chez Plausible ou PostHog — ça bloque un site
+tiers qui essaierait discrètement d'envoyer des statistiques au nom d'un autre site
+depuis le navigateur d'un visiteur. Ce n'est pas un secret pour autant : quelqu'un qui
+appelle directement le serveur (pas depuis un navigateur) peut toujours falsifier
+l'en-tête d'origine s'il connaît déjà l'identifiant du projet et son domaine attendu.

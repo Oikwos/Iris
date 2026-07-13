@@ -90,12 +90,37 @@ query {
 Queries: `events`, `eventCounts`, `sessions`, `replay`, `funnel`, `retention`,
 `featureFlags`, `isFeatureEnabled`, `experimentVariant`, `experiments`, `experimentResults`,
 `cohorts`, `groups`, `surveys`, `errors`, `destinations`, `exportEventsCsv`, `runQuery`,
-`sessionGeo`, `sessionsByCountry`.
+`sessionGeo`, `sessionsByCountry`, `project`.
 
 Mutations: `capture` (prefer `/capture`/`/batch` REST routes for the SDK's own
 traffic — GraphQL mutation is for server-side/backend integrations),
 `upsertFeatureFlag`, `upsertExperiment`, `createCohort`, `groupIdentify`,
-`setPersonProperties`, `createDestination`, `createSurvey`.
+`setPersonProperties`, `createDestination`, `createSurvey`, `upsertProject`.
+
+## Per-project origin allowlisting
+
+By default a `projectId` is just a free-form string: any site knowing it can post events
+under it. To stop site B from posting events under site A's `projectId`, register the
+origins A is actually embedded on:
+
+```graphql
+mutation {
+  upsertProject(id: "your-project", name: "My Site", allowedOrigins: ["https://example.com"])
+}
+```
+
+Once a project has at least one registered origin, `/capture`, `/batch`, `/replay`, and the
+`capture` GraphQL mutation reject requests whose `Origin` (or `Referer`, as a fallback) header
+doesn't match one of them, with `403`. A project that's never been registered (or registered
+with an empty `allowedOrigins`) stays open, so this is opt-in and doesn't break existing
+deployments.
+
+This is the same mechanism Plausible/PostHog call "site verification" — it stops a page on
+another site from silently posting analytics in a visitor's browser. It is **not** a secret:
+`Origin`/`Referer` are just headers, so a non-browser client (curl, a script) that already
+knows your `projectId` and expected origin can still set them to match. Treat it as raising
+the bar against browser-context abuse, not as authentication — the GraphQL API has no auth at
+all, by design, and is meant to be reached only by trusted/admin callers.
 
 ## Performance
 

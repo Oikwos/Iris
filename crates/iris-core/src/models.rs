@@ -97,6 +97,15 @@ pub struct Survey {
     pub active: bool,
 }
 
+/// A registered project. `allowed_origins` is empty until an admin configures it — see
+/// `iris_core::origin::is_origin_allowed` for how it gates the ingestion endpoints.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub allowed_origins: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DeviceInfo {
     pub browser: Option<String>,

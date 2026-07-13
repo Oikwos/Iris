@@ -3,7 +3,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use iris_core::experiments::Variant;
 use iris_core::flags::FeatureFlag;
 use iris_core::funnel::EventRow;
-use iris_core::{CaptureRequest, Cohort, Destination, Event, Experiment, GeoInfo, Group, ReplayChunk, Survey};
+use iris_core::{CaptureRequest, Cohort, Destination, Event, Experiment, GeoInfo, Group, Project, ReplayChunk, Survey};
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use uuid::Uuid;
 
@@ -177,6 +177,16 @@ impl Storage {
         .execute(&self.pool)
         .await?;
 
+        sqlx::query(
+            r#"CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                allowed_origins TEXT NOT NULL DEFAULT '[]'
+            )"#,
+        )
+        .execute(&self.pool)
+        .await?;
+
         Ok(())
     }
 
@@ -193,6 +203,42 @@ impl Storage {
                 .await?;
         }
         Ok(())
+    }
+
+    // ---- Projects ----
+    /// A project with no `allowed_origins` stays open to any Origin/Referer (or none at all) —
+    /// only registering at least one origin turns on enforcement for it.
+    pub async fn upsert_project(&self, id: &str, name: &str, allowed_origins: &[String]) -> Result<()> {
+        sqlx::query(
+            r#"INSERT INTO projects (id, name, allowed_origins) VALUES (?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET name = excluded.name, allowed_origins = excluded.allowed_origins"#,
+        )
+        .bind(id)
+        .bind(name)
+        .bind(serde_json::to_string(allowed_origins)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_project(&self, id: &str) -> Result<Option<Project>> {
+        let row = sqlx::query_as::<_, (String, String, String)>(
+            "SELECT id, name, allowed_origins FROM projects WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(id, name, allowed_origins)| Project {
+            id,
+            name,
+            allowed_origins: serde_json::from_str(&allowed_origins).unwrap_or_default(),
+        }))
+    }
+
+    /// `allowed_origins` for `project_id`, or empty if the project was never registered
+    /// (an unregistered project is open, same as one registered with no origins).
+    pub async fn allowed_origins(&self, project_id: &str) -> Result<Vec<String>> {
+        Ok(self.get_project(project_id).await?.map(|p| p.allowed_origins).unwrap_or_default())
     }
 
     // ---- Cohorts ----

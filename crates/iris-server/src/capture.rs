@@ -6,6 +6,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
+use iris_core::origin::is_origin_allowed;
 use iris_core::{BatchCaptureRequest, CaptureRequest};
 use serde_json::json;
 
@@ -18,11 +19,30 @@ fn client_ip(headers: &HeaderMap) -> Option<String> {
         .map(|s| s.split(',').next().unwrap_or(s).trim().to_string())
 }
 
+fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+/// Rejects the request if `project_id` has registered origins and this request's
+/// Origin/Referer isn't one of them. See `iris_core::origin` for what this does and doesn't
+/// protect against.
+async fn check_origin(state: &AppState, headers: &HeaderMap, project_id: &str) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let allowed = state.storage.allowed_origins(project_id).await.unwrap_or_default();
+    if is_origin_allowed(&allowed, header_str(headers, "origin"), header_str(headers, "referer")) {
+        Ok(())
+    } else {
+        Err((StatusCode::FORBIDDEN, Json(json!({"error": "origin not allowed for this project"}))))
+    }
+}
+
 pub async fn capture_one(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<CaptureRequest>,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    if let Err(rejected) = check_origin(&state, &headers, &req.project_id).await {
+        return rejected;
+    }
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).map(String::from);
     let ip = client_ip(&headers);
     let geo = ip.as_deref().map(|ip| state.geo.lookup(ip)).unwrap_or_default();
@@ -37,6 +57,14 @@ pub async fn capture_batch(
     headers: HeaderMap,
     Json(req): Json<BatchCaptureRequest>,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    let mut project_ids: Vec<&str> = req.batch.iter().map(|e| e.project_id.as_str()).collect();
+    project_ids.sort_unstable();
+    project_ids.dedup();
+    for project_id in project_ids {
+        if let Err(rejected) = check_origin(&state, &headers, project_id).await {
+            return rejected;
+        }
+    }
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).map(String::from);
     let ip = client_ip(&headers);
     let geo = ip.as_deref().map(|ip| state.geo.lookup(ip)).unwrap_or_default();
@@ -57,8 +85,12 @@ pub struct ReplayIngest {
 
 pub async fn capture_replay(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<ReplayIngest>,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    if let Err(rejected) = check_origin(&state, &headers, &req.project_id).await {
+        return rejected;
+    }
     match state
         .storage
         .insert_replay_chunk(&req.project_id, &req.session_id, &req.distinct_id, req.seq, &req.data)
