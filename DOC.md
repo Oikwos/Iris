@@ -32,6 +32,9 @@ C'est tout. À partir de là, Iris enregistre automatiquement l'activité des vi
   après 30 minutes d'inactivité.
 - **Navigateur, système d'exploitation, type d'appareil** — déduits automatiquement
   de la requête, sans rien demander au visiteur.
+- **Pays, ville, coordonnées approximatives** — déduits de l'adresse IP, si une base
+  GeoIP locale (MaxMind) est configurée sur le serveur. Sans elle, ces informations
+  restent simplement vides ; aucune adresse IP n'est envoyée à un service tiers.
 - **Provenance du trafic** — recherche organique, réseaux sociaux, référent direct,
   ou lien avec paramètres de campagne (UTM).
 - **Clics de frustration ("rageclick")** — quand un visiteur clique plusieurs fois

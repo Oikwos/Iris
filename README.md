@@ -32,6 +32,17 @@ cargo run -p iris-server
 Server listens on `:8791` (override with `PORT`). Then open `http://localhost:8791/graphql`
 for GraphiQL.
 
+### GeoIP (optional)
+
+Set `GEOIP_DB_PATH` to a local MaxMind GeoLite2-City/GeoIP2-City `.mmdb` file to resolve
+each session's country/city/coordinates from its IP — entirely offline, no IPs are sent
+to a third-party geolocation API. Without it (or if the file can't be read), geo fields
+just stay empty; nothing else is affected.
+
+```
+GEOIP_DB_PATH=/path/to/GeoLite2-City.mmdb cargo run -p iris-server
+```
+
 ## Embedding in your own site
 
 ```html
@@ -52,7 +63,8 @@ for GraphiQL.
 
 Queries: `events`, `eventCounts`, `sessions`, `replay`, `funnel`, `retention`,
 `featureFlags`, `isFeatureEnabled`, `experimentVariant`, `experiments`, `experimentResults`,
-`cohorts`, `groups`, `surveys`, `errors`, `destinations`, `exportEventsCsv`, `runQuery`.
+`cohorts`, `groups`, `surveys`, `errors`, `destinations`, `exportEventsCsv`, `runQuery`,
+`sessionGeo`, `sessionsByCountry`.
 
 Mutations: `capture` (prefer `/capture`/`/batch` REST routes for the SDK's own
 traffic — GraphQL mutation is for server-side/backend integrations),
@@ -81,7 +93,9 @@ in this repo forces it empty so `cc-rs` falls back to `cl.exe`.
 Event capture, autocapture, pageviews, session identification, session replay with
 real incremental DOM diffs (add/remove/attribute/text/input, each targeting a stable
 per-element id, replayable with a real-time scrubber), funnels, retention, UA-based
-device/browser/OS detection, channel/referrer classification, feature flags
+device/browser/OS detection, channel/referrer classification, GeoIP-based session
+location (country/city/coordinates, via a local MaxMind mmdb — offline, optional),
+feature flags
 (consistent-hash rollout %), groups/group-identify, person `$set` properties,
 cohorts (event+property filter membership), A/B experiments with weighted variant
 assignment and a two-proportion z-test significance engine, webhook destinations

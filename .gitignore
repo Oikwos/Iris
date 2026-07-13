@@ -3,6 +3,7 @@ Cargo.lock
 node_modules
 dist
 *.db
+*.mmdb
 .env
 .DS_Store
 /.playwright-mcp

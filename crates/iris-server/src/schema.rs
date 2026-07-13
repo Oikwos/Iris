@@ -3,7 +3,7 @@ use iris_core::experiments::{self, Variant};
 use iris_core::flags::{self, FeatureFlag};
 use iris_core::funnel::{compute_funnel, compute_retention};
 use iris_core::stats;
-use iris_core::{CaptureRequest, Cohort, Destination, Experiment, Group};
+use iris_core::{CaptureRequest, Cohort, Destination, Experiment, GeoInfo, Group};
 use uuid::Uuid;
 
 use crate::storage::Storage;
@@ -112,6 +112,23 @@ pub struct DestinationGql {
     pub id: String,
     pub url: String,
     pub event_filter: Option<String>,
+}
+
+#[derive(SimpleObject)]
+pub struct GeoLocationGql {
+    pub country_code: Option<String>,
+    pub country_name: Option<String>,
+    pub city: Option<String>,
+    pub region: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+}
+
+#[derive(SimpleObject)]
+pub struct CountryCountGql {
+    pub country_code: Option<String>,
+    pub country_name: Option<String>,
+    pub count: i64,
 }
 
 pub struct QueryRoot;
@@ -258,6 +275,28 @@ impl QueryRoot {
         let storage = ctx.data::<Storage>()?;
         Ok(storage.export_events_csv(&project_id, limit.unwrap_or(1000)).await?)
     }
+
+    async fn session_geo(&self, ctx: &Context<'_>, project_id: String, session_id: String) -> Result<Option<GeoLocationGql>> {
+        let storage = ctx.data::<Storage>()?;
+        Ok(storage.session_geo(&project_id, &session_id).await?.map(|g| GeoLocationGql {
+            country_code: g.country_code,
+            country_name: g.country_name,
+            city: g.city,
+            region: g.region,
+            latitude: g.latitude,
+            longitude: g.longitude,
+        }))
+    }
+
+    async fn sessions_by_country(&self, ctx: &Context<'_>, project_id: String) -> Result<Vec<CountryCountGql>> {
+        let storage = ctx.data::<Storage>()?;
+        Ok(storage
+            .sessions_by_country(&project_id)
+            .await?
+            .into_iter()
+            .map(|(country_code, country_name, count)| CountryCountGql { country_code, country_name, count })
+            .collect())
+    }
 }
 
 pub struct MutationRoot;
@@ -279,7 +318,7 @@ impl MutationRoot {
             properties,
             timestamp: None,
         };
-        storage.insert_event(&req, None, None).await?;
+        storage.insert_event(&req, None, None, GeoInfo::default()).await?;
         Ok(true)
     }
 

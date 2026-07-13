@@ -24,7 +24,9 @@ pub async fn capture_one(
     Json(req): Json<CaptureRequest>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).map(String::from);
-    match state.storage.insert_event(&req, client_ip(&headers), ua).await {
+    let ip = client_ip(&headers);
+    let geo = ip.as_deref().map(|ip| state.geo.lookup(ip)).unwrap_or_default();
+    match state.storage.insert_event(&req, ip, ua, geo).await {
         Ok(_) => (StatusCode::OK, Json(json!({"status": "ok"}))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))),
     }
@@ -37,7 +39,8 @@ pub async fn capture_batch(
 ) -> (StatusCode, Json<serde_json::Value>) {
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).map(String::from);
     let ip = client_ip(&headers);
-    match state.storage.insert_events_batch(&req.batch, ip, ua).await {
+    let geo = ip.as_deref().map(|ip| state.geo.lookup(ip)).unwrap_or_default();
+    match state.storage.insert_events_batch(&req.batch, ip, ua, geo).await {
         Ok(events) => (StatusCode::OK, Json(json!({"status": "ok", "accepted": events.len()}))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))),
     }

@@ -2,6 +2,8 @@ mod capture;
 mod schema;
 mod storage;
 
+use std::sync::Arc;
+
 use async_graphql::{EmptySubscription, Schema};
 use async_graphql_axum::GraphQL;
 use axum::{
@@ -9,6 +11,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
+use iris_core::geo::GeoLookup;
 use schema::{IrisSchema, MutationRoot, QueryRoot};
 use storage::Storage;
 use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
@@ -16,6 +19,7 @@ use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
 #[derive(Clone)]
 pub struct AppState {
     pub storage: Storage,
+    pub geo: Arc<GeoLookup>,
 }
 
 async fn graphiql() -> impl IntoResponse {
@@ -33,7 +37,16 @@ async fn main() -> anyhow::Result<()> {
 
     let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://iris.db?mode=rwc".to_string());
     let storage = Storage::connect(&db_url).await?;
-    let state = AppState { storage: storage.clone() };
+
+    let geoip_path = std::env::var("GEOIP_DB_PATH").unwrap_or_default();
+    let geo = Arc::new(GeoLookup::open(&geoip_path));
+    if geo.is_loaded() {
+        tracing::info!("GeoIP enrichment enabled from {geoip_path}");
+    } else if !geoip_path.is_empty() {
+        tracing::warn!("GEOIP_DB_PATH is set to {geoip_path} but the database couldn't be read; geolocation enrichment disabled");
+    }
+
+    let state = AppState { storage: storage.clone(), geo };
 
     let schema: IrisSchema = Schema::build(QueryRoot, MutationRoot, EmptySubscription)
         .data(storage)
