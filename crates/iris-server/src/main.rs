@@ -1,4 +1,5 @@
 mod capture;
+mod geoip;
 mod schema;
 mod storage;
 
@@ -38,12 +39,13 @@ async fn main() -> anyhow::Result<()> {
     let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://iris.db?mode=rwc".to_string());
     let storage = Storage::connect(&db_url).await?;
 
-    let geoip_path = std::env::var("GEOIP_DB_PATH").unwrap_or_default();
-    let geo = Arc::new(GeoLookup::open(&geoip_path));
+    let geoip_configured = std::env::var("GEOIP_DB_PATH").unwrap_or_default();
+    let geoip_paths = geoip::resolve_paths(&geoip_configured).await;
+    let geo = Arc::new(GeoLookup::open(&geoip_paths));
     if geo.is_loaded() {
-        tracing::info!("GeoIP enrichment enabled from {geoip_path}");
-    } else if !geoip_path.is_empty() {
-        tracing::warn!("GEOIP_DB_PATH is set to {geoip_path} but the database couldn't be read; geolocation enrichment disabled");
+        tracing::info!("GeoIP enrichment enabled ({} database(s) loaded)", geoip_paths.len());
+    } else {
+        tracing::warn!("GeoIP enrichment disabled: no usable database (auto-download may have failed, or GEOIP_DB_PATH points at an unreadable file)");
     }
 
     let state = AppState { storage: storage.clone(), geo };

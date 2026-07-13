@@ -109,7 +109,8 @@ contrôle. Il n'y a en revanche pas de système de connexion/permissions intégr
 serveur ne doit pas être exposé directement sur Internet sans ajouter une protection
 d'accès devant (mot de passe, VPN, etc.).
 
-La géolocalisation (pays/ville) fonctionne de la même façon : elle repose sur une
-base de données téléchargée une fois (gratuitement sur le site de MaxMind) et
-conservée sur le serveur — l'adresse IP d'un visiteur n'est jamais transmise à un
-service externe pour être localisée.
+La géolocalisation (pays/ville) fonctionne de la même façon : le serveur télécharge
+automatiquement une base de données gratuite au démarrage (aucune inscription requise)
+et la garde en local — l'adresse IP d'un visiteur n'est jamais transmise à un service
+externe pour être localisée. Sans accès Internet au démarrage, la géolocalisation reste
+simplement désactivée, le reste d'Iris continue de fonctionner normalement.

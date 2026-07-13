@@ -32,21 +32,25 @@ cargo run -p iris-server
 Server listens on `:8791` (override with `PORT`). Then open `http://localhost:8791/graphql`
 for GraphiQL.
 
-### GeoIP (optional)
+### GeoIP (automatic, no signup)
 
-Set `GEOIP_DB_PATH` to a local MaxMind GeoLite2-City/GeoIP2-City `.mmdb` file to resolve
-each session's country/city/coordinates from its IP — entirely offline, no IPs are sent
-to a third-party geolocation API. Without it (or if the file can't be read), geo fields
-just stay empty; nothing else is affected.
+Session IPs are resolved to country/city/coordinates automatically — no MaxMind account
+or license key needed. On first boot (and weekly after that) the server downloads a free
+GeoLite2-derived City database from
+[sapics/ip-location-db](https://github.com/sapics/ip-location-db) (both IPv4 and IPv6,
+cached under `./data/geoip`) and reads it locally; no visitor IP is ever sent to a
+third-party geolocation API. If the download fails (no network egress, air-gapped
+deployment) the server still starts fine — geo fields just stay empty.
+
+To use your own database instead (e.g. an official combined MaxMind
+GeoLite2-City/GeoIP2-City `.mmdb`, for better accuracy or an air-gapped deploy), set
+`GEOIP_DB_PATH` and auto-download is skipped entirely:
 
 ```
 GEOIP_DB_PATH=/path/to/GeoLite2-City.mmdb cargo run -p iris-server
 ```
 
-Get a free `GeoLite2-City.mmdb` from
-[MaxMind's GeoLite2 sign-up](https://www.maxmind.com/en/geolite2/signup) (free account,
-no code changes needed — any GeoIP2/GeoLite2 City-schema `.mmdb` works). Query it once
-data has flowed in:
+Query the result once data has flowed in:
 
 ```graphql
 query {
@@ -116,8 +120,9 @@ Event capture, autocapture, pageviews, session identification, session replay wi
 real incremental DOM diffs (add/remove/attribute/text/input, each targeting a stable
 per-element id, replayable with a real-time scrubber), funnels, retention, UA-based
 device/browser/OS detection, channel/referrer classification, GeoIP-based session
-location (country/city/coordinates, via a local MaxMind mmdb — offline, optional),
-feature flags (consistent-hash rollout %), groups/group-identify, person `$set` properties,
+location (country/city/coordinates, auto-downloaded MaxMind-format mmdb — offline
+lookups, no signup, bring your own `.mmdb` optionally), feature flags
+(consistent-hash rollout %), groups/group-identify, person `$set` properties,
 cohorts (event+property filter membership), A/B experiments with weighted variant
 assignment and a two-proportion z-test significance engine, webhook destinations
 (fire an HTTP POST on matching events), error tracking (`window.onerror` + unhandled
