@@ -4,6 +4,11 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag to release (e.g. v1.1.0)"
+        required: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -62,8 +67,14 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Determine release tag
+        id: tag
+        run: echo "tag=${{ github.event.inputs.version || github.ref_name }}" >> "$GITHUB_OUTPUT"
+
       - name: Create release with binaries attached
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: ${{ steps.tag.outputs.tag }}
           files: dist/*
           generate_release_notes: true
