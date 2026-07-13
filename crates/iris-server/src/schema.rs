@@ -1,7 +1,9 @@
 use async_graphql::{Context, Object, Result, SimpleObject, InputObject};
+use axum::http::HeaderMap;
 use iris_core::experiments::{self, Variant};
 use iris_core::flags::{self, FeatureFlag};
 use iris_core::funnel::{compute_funnel, compute_retention};
+use iris_core::origin::is_origin_allowed;
 use iris_core::stats;
 use iris_core::{CaptureRequest, Cohort, Destination, Experiment, GeoInfo, Group};
 use uuid::Uuid;
@@ -129,6 +131,27 @@ pub struct CountryCountGql {
     pub country_code: Option<String>,
     pub country_name: Option<String>,
     pub count: i64,
+}
+
+#[derive(SimpleObject)]
+pub struct ProjectGql {
+    pub id: String,
+    pub name: String,
+    pub allowed_origins: Vec<String>,
+}
+
+/// Pulls Origin/Referer out of the request headers stashed in GraphQL context data (see
+/// `graphql_handler` in main.rs) and rejects if `project_id` has registered origins that
+/// don't match — the same check the REST ingestion routes apply.
+fn check_origin(ctx: &Context<'_>, allowed: &[String]) -> Result<()> {
+    let headers = ctx.data::<HeaderMap>().ok();
+    let origin = headers.and_then(|h| h.get("origin")).and_then(|v| v.to_str().ok());
+    let referer = headers.and_then(|h| h.get("referer")).and_then(|v| v.to_str().ok());
+    if is_origin_allowed(allowed, origin, referer) {
+        Ok(())
+    } else {
+        Err(async_graphql::Error::new("origin not allowed for this project"))
+    }
 }
 
 pub struct QueryRoot;
@@ -297,6 +320,11 @@ impl QueryRoot {
             .map(|(country_code, country_name, count)| CountryCountGql { country_code, country_name, count })
             .collect())
     }
+
+    async fn project(&self, ctx: &Context<'_>, id: String) -> Result<Option<ProjectGql>> {
+        let storage = ctx.data::<Storage>()?;
+        Ok(storage.get_project(&id).await?.map(|p| ProjectGql { id: p.id, name: p.name, allowed_origins: p.allowed_origins }))
+    }
 }
 
 pub struct MutationRoot;
@@ -305,6 +333,7 @@ pub struct MutationRoot;
 impl MutationRoot {
     async fn capture(&self, ctx: &Context<'_>, input: CaptureInput) -> Result<bool> {
         let storage = ctx.data::<Storage>()?;
+        check_origin(ctx, &storage.allowed_origins(&input.project_id).await?)?;
         let properties = input
             .properties
             .as_deref()
@@ -370,6 +399,15 @@ impl MutationRoot {
         let storage = ctx.data::<Storage>()?;
         let props: serde_json::Value = serde_json::from_str(&properties).unwrap_or(serde_json::json!({}));
         storage.set_person_properties(&project_id, &distinct_id, &props).await?;
+        Ok(true)
+    }
+
+    /// Registers the browser origins allowed to send events for `project_id`. Leaving
+    /// `allowed_origins` empty leaves the project open to any Origin/Referer (or none) — the
+    /// same as never calling this mutation at all.
+    async fn upsert_project(&self, ctx: &Context<'_>, id: String, name: String, allowed_origins: Vec<String>) -> Result<bool> {
+        let storage = ctx.data::<Storage>()?;
+        storage.upsert_project(&id, &name, &allowed_origins).await?;
         Ok(true)
     }
 }

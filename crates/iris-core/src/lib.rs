@@ -6,5 +6,6 @@ pub mod flags;
 pub mod stats;
 pub mod experiments;
 pub mod geo;
+pub mod origin;
 
 pub use models::*;
