@@ -108,3 +108,8 @@ Comme Iris est auto-hébergé, les données ne quittent jamais le serveur qu'on
 contrôle. Il n'y a en revanche pas de système de connexion/permissions intégré : le
 serveur ne doit pas être exposé directement sur Internet sans ajouter une protection
 d'accès devant (mot de passe, VPN, etc.).
+
+La géolocalisation (pays/ville) fonctionne de la même façon : elle repose sur une
+base de données téléchargée une fois (gratuitement sur le site de MaxMind) et
+conservée sur le serveur — l'adresse IP d'un visiteur n'est jamais transmise à un
+service externe pour être localisée.

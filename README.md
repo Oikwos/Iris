@@ -43,6 +43,28 @@ just stay empty; nothing else is affected.
 GEOIP_DB_PATH=/path/to/GeoLite2-City.mmdb cargo run -p iris-server
 ```
 
+Get a free `GeoLite2-City.mmdb` from
+[MaxMind's GeoLite2 sign-up](https://www.maxmind.com/en/geolite2/signup) (free account,
+no code changes needed — any GeoIP2/GeoLite2 City-schema `.mmdb` works). Query it once
+data has flowed in:
+
+```graphql
+query {
+  sessionGeo(projectId: "your-project", sessionId: "some-session-id") {
+    countryCode
+    countryName
+    city
+    region
+    latitude
+    longitude
+  }
+  sessionsByCountry(projectId: "your-project") {
+    countryName
+    count
+  }
+}
+```
+
 ## Embedding in your own site
 
 ```html
@@ -95,8 +117,7 @@ real incremental DOM diffs (add/remove/attribute/text/input, each targeting a st
 per-element id, replayable with a real-time scrubber), funnels, retention, UA-based
 device/browser/OS detection, channel/referrer classification, GeoIP-based session
 location (country/city/coordinates, via a local MaxMind mmdb — offline, optional),
-feature flags
-(consistent-hash rollout %), groups/group-identify, person `$set` properties,
+feature flags (consistent-hash rollout %), groups/group-identify, person `$set` properties,
 cohorts (event+property filter membership), A/B experiments with weighted variant
 assignment and a two-proportion z-test significance engine, webhook destinations
 (fire an HTTP POST on matching events), error tracking (`window.onerror` + unhandled
