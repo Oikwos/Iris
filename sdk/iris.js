@@ -48,7 +48,7 @@
     if (this._config.sessionReplay) this._installReplay();
     this._installErrorTracking();
     this._installWebVitals();
-    this._loadFeatureFlags();
+    if (config.featureFlags !== false) this._loadFeatureFlags();
     if (config.surveys !== false) this._loadSurveys();
 
     var self = this;
