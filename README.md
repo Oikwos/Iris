@@ -79,6 +79,11 @@ query {
     projectId: "your-project",
     autocapture: true,
     sessionReplay: true,
+    // Both feature flags and surveys are ON by default (each fetched once via
+    // GraphQL on init) — pass `false` to skip that GraphQL call entirely, e.g.
+    // when embedding behind a proxy that doesn't expose /graphql publicly.
+    featureFlags: false,
+    surveys: false,
   });
   Iris.capture("custom_event", { foo: "bar" });
   Iris.identify("user-123");
