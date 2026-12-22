@@ -124,8 +124,20 @@ This is the same mechanism Plausible/PostHog call "site verification" — it sto
 another site from silently posting analytics in a visitor's browser. It is **not** a secret:
 `Origin`/`Referer` are just headers, so a non-browser client (curl, a script) that already
 knows your `projectId` and expected origin can still set them to match. Treat it as raising
-the bar against browser-context abuse, not as authentication — the GraphQL API has no auth at
-all, by design, and is meant to be reached only by trusted/admin callers.
+the bar against browser-context abuse, not as authentication.
+
+## GraphQL access
+
+The GraphQL API reads and writes every project, so it is reserved to trusted callers:
+
+- `IRIS_API_TOKEN` set: every `/graphql` request needs `Authorization: Bearer <token>`.
+- `IRIS_API_TOKEN` unset: only direct requests from the machine itself are accepted (a request
+  relayed by a local reverse proxy, recognised by its `X-Forwarded-For`, `X-Real-IP` or
+  `Forwarded` header, is not). From a container port mapping, set a token.
+
+`/graphql` sends no CORS headers. The SDK's `featureFlags` and `surveys` options read it from
+the browser: turn them off (as in the example above) or serve those two queries from your own
+backend. Never put the token in a web page.
 
 ## Performance
 
