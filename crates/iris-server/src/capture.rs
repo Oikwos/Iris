@@ -27,7 +27,11 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 /// Origin/Referer isn't one of them. See `iris_core::origin` for what this does and doesn't
 /// protect against.
 async fn check_origin(state: &AppState, headers: &HeaderMap, project_id: &str) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    let allowed = state.storage.allowed_origins(project_id).await.unwrap_or_default();
+    // Une liste vide veut dire « projet ouvert » : une erreur de lecture ne doit pas être prise pour elle.
+    let allowed = state.storage.allowed_origins(project_id).await.map_err(|e| {
+        tracing::error!("lecture des origines autorisées impossible : {e}");
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "project lookup failed"})))
+    })?;
     if is_origin_allowed(&allowed, header_str(headers, "origin"), header_str(headers, "referer")) {
         Ok(())
     } else {

@@ -20,7 +20,9 @@ impl Storage {
         // instead of blocking on SQLite's default rollback-journal exclusive lock.
         sqlx::query("PRAGMA journal_mode=WAL").execute(&pool).await?;
         sqlx::query("PRAGMA synchronous=NORMAL").execute(&pool).await?;
-        let s = Self { pool, http: reqwest::Client::new() };
+        // Délai borné : sinon une destination qui ne répond pas garde ses tâches d'envoi indéfiniment.
+        let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build()?;
+        let s = Self { pool, http };
         s.migrate().await?;
         Ok(s)
     }
@@ -545,7 +547,10 @@ impl Storage {
             }
         }
         // Only the `events` table may be referenced — block persons/groups/flags/replay/sqlite_master access.
-        for forbidden in ["persons", "groups", "feature_flags", "surveys", "replay_chunks", "sqlite_"] {
+        for forbidden in [
+            "persons", "groups", "feature_flags", "surveys", "replay_chunks", "sqlite_", "sessions", "cohorts",
+            "experiments", "destinations", "projects",
+        ] {
             if trimmed.contains(forbidden) {
                 anyhow::bail!("table not accessible from insights queries: {forbidden}");
             }
@@ -553,9 +558,16 @@ impl Storage {
         if !trimmed.contains("events") {
             anyhow::bail!("query must select from the events table");
         }
-        // Hard-scope to the caller's project regardless of what filters the user wrote.
+        // Un nom de schéma (`main.events`) contournerait la vue `events` définie ci-dessous.
+        if trimmed.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "main" || w == "temp") {
+            anyhow::bail!("schema-qualified names are not allowed");
+        }
+        // Hard-scope to the caller's project regardless of what filters the user wrote : dans la requête, `events`
+        // ne désigne que les lignes du projet. Filtrer le résultat ne suffit pas, sa colonne `project_id` est
+        // choisie par la requête.
         let scoped = format!(
-            "SELECT * FROM ({sql}) AS q WHERE project_id = ? LIMIT 500",
+            "WITH events AS (SELECT * FROM main.events WHERE project_id = ?1) \
+             SELECT * FROM ({sql}) AS q WHERE project_id = ?1 LIMIT 500",
         );
         let rows = sqlx::query(&scoped).bind(project_id).fetch_all(&self.pool).await?;
         use sqlx::{Column, Row};
@@ -913,5 +925,60 @@ impl From<ReplayChunkDb> for ReplayChunk {
             data: serde_json::from_str(&r.data).unwrap_or(serde_json::Value::Null),
             timestamp: Utc.timestamp_millis_opt(r.timestamp).single().unwrap_or_else(Utc::now),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn insights_query_only_sees_its_project() {
+        let dir = std::env::temp_dir().join(format!("iris-test-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.join("iris.db").display());
+        let storage = Storage::connect(&url).await.unwrap();
+        for (project, count) in [("a", 2), ("b", 3)] {
+            for i in 0..count {
+                sqlx::query("INSERT INTO events (id, project_id, distinct_id, event, properties, timestamp) VALUES (?, ?, ?, '$pageview', '{}', 1)")
+                    .bind(format!("{project}{i}"))
+                    .bind(project)
+                    .bind(format!("visitor-{project}{i}"))
+                    .execute(&storage.pool)
+                    .await
+                    .unwrap();
+            }
+        }
+
+        // Requête normale, de la forme envoyée par OxaDash.
+        let rows = storage
+            .run_readonly_query(
+                "a",
+                "select project_id, count(distinct distinct_id) as visitors, count(*) as pageviews from events
+                 where event = '$pageview' and timestamp >= 0 and project_id = 'a'",
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows[0]["pageviews"], 2);
+
+        // Une colonne project_id fabriquée ne donne pas accès aux lignes d'un autre projet.
+        let rows = storage
+            .run_readonly_query("a", "select 'a' as project_id, distinct_id from events")
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r["distinct_id"].as_str().unwrap().starts_with("visitor-a")));
+
+        for refused in [
+            "select 'a' as project_id, distinct_id from main.events",
+            "select 'a' as project_id, distinct_id from \"MAIN\" . events",
+            "select 'a' as project_id, s.* from sessions s, events",
+            "select 'a' as project_id, d.* from destinations d, events",
+        ] {
+            assert!(storage.run_readonly_query("a", refused).await.is_err(), "{refused}");
+        }
+
+        storage.pool.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
